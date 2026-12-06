@@ -9,7 +9,7 @@ import time
 from email.message import Message
 from urllib.parse import quote, unquote, urljoin, urlsplit
 
-from . import config, storage
+from . import config, process, storage
 from .storage import Problem
 
 BLOCK = 256 * 1024
@@ -176,22 +176,22 @@ def download(row):
     raise Problem("Слишком много перенаправлений.")
 
 
-def run_media(command, timeout):
+def run_media(command, timeout, check_cancelled):
     try:
-        return subprocess.run(command, check=True, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, timeout=timeout).stdout
+        return process.run(command, check_cancelled, timeout=timeout, capture_output=True)
     except subprocess.TimeoutExpired:
         raise Problem("Подготовка записи заняла слишком много времени.") from None
     except subprocess.CalledProcessError:
         raise Problem("Файл повреждён или его формат не поддерживается.") from None
 
 
-def prepare(row, progress):
+def prepare(row, progress, check_cancelled):
     original = storage.source(row)
     folder = storage.directory(row)
     safe_input = ["-protocol_whitelist", "file", "-format_whitelist", DEMUXERS]
     probe = json.loads(run_media(
-        ["ffprobe", "-v", "error", *safe_input, "-show_streams", "-show_format", "-of", "json", str(original)], 60
+        ["ffprobe", "-v", "error", *safe_input, "-show_streams", "-show_format", "-of", "json", str(original)],
+        60, check_cancelled,
     ))
     streams = probe.get("streams", [])
     if not any(item.get("codec_type") == "audio" for item in streams):
@@ -211,13 +211,13 @@ def prepare(row, progress):
         *tracks, "-map", "0:a:0", "-map_metadata", "-1", "-map_chapters", "-1", "-c:a", "aac",
         "-b:a", "128k", "-movflags", "+faststart", "-threads", str(config.THREADS),
         "-t", str(config.MAX_SECONDS + 1), str(playable),
-    ], max(900, config.MAX_SECONDS * 3))
+    ], max(900, config.MAX_SECONDS * 3), check_cancelled)
     progress("Подготовка звуковой дорожки", 12)
     wav = folder / "work.wav"
     run_media([
         *ffmpeg, "-protocol_whitelist", "file", "-f", "mov", "-i", str(playable), "-vn",
         "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav),
-    ], max(300, config.MAX_SECONDS))
+    ], max(300, config.MAX_SECONDS), check_cancelled)
     import wave
     with wave.open(str(wav), "rb") as audio:
         seconds = audio.getnframes() / audio.getframerate()

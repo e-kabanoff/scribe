@@ -10,7 +10,7 @@ from pathlib import Path
 from threading import BoundedSemaphore, Thread
 from urllib.parse import unquote, urlsplit
 
-from . import accounts, config, media, storage, worker
+from . import __version__, accounts, config, media, storage, worker
 from .storage import Problem
 
 WEB = Path(__file__).with_name("web")
@@ -19,7 +19,7 @@ STATIC = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
-RECORD_ROUTE = re.compile(r"/api/records/([a-f0-9]{32})(?:/(start|media|result|chat))?")
+RECORD_ROUTE = re.compile(r"/api/records/([a-f0-9]{32})(?:/(start|stop|media|result|chat))?")
 USER_ROUTE = re.compile(r"/api/admin/users/([1-9][0-9]{0,17})(?:/(block|unblock))?")
 SESSION_COOKIE = "scribe_session"
 LOG = logging.getLogger(__name__)
@@ -214,7 +214,7 @@ class Handler(BaseHTTPRequestHandler):
         token = self.session_token()
         if path == "/api/session":
             if reading:
-                self.json({"user": accounts.session(token), "policy": accounts.policy()})
+                self.json({"user": accounts.session(token), "policy": accounts.policy(), "version": __version__})
                 return
             if self.command == "POST":
                 self.signed_in(accounts.login(self.json_object()))
@@ -271,6 +271,9 @@ class Handler(BaseHTTPRequestHandler):
         elif self.command == "POST" and action == "start":
             storage.enqueue(record_id)
             self.json(storage.public(storage.get(record_id)), 202)
+        elif self.command == "POST" and action == "stop":
+            storage.request_stop(record_id)
+            self.json(storage.public(storage.get(record_id)), 202)
         elif reading and action == "media" and row["status"] == "done":
             self.serve_media(row)
         elif reading and action == "result" and row["status"] == "done":
@@ -312,7 +315,7 @@ def main():
     stop = worker.start()
     with ThreadingHTTPServer(("0.0.0.0", config.PORT), Handler) as server:
         signal.signal(signal.SIGTERM, lambda *_: Thread(target=server.shutdown, daemon=True).start())
-        LOG.info("Listening on port %s", config.PORT)
+        LOG.info("Scribe %s listening on port %s", __version__, config.PORT)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

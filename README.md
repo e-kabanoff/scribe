@@ -1,5 +1,7 @@
 # Стенограф
 
+Версия **1.0.2**.
+
 Локальная расшифровка встреч, интервью и других записей на русском и английском языках. GigaAM v4 распознаёт речь и ставит метки слов. Sherpa-ONNX разделяет голоса. Приложение объединяет текст в реплики, выделяет темы по смене словаря и паузам и позволяет перейти к нужному месту в записи.
 
 ![Главное окно приложения](docs/images/Screen0.png)
@@ -31,8 +33,9 @@ docker compose up -d --build
 
 1. Выберите файл с компьютера или вставьте прямую общедоступную ссылку на аудио либо видео.
 2. Дождитесь окончания загрузки и нажмите **Запустить транскрибацию**. На странице видны этап, время начала и время завершения.
-3. Нажмите на время рядом с репликой или темой, чтобы перейти к этому месту. Фильтр участников помогает найти реплики одного человека. Номера участников определяются по голосам в пределах одной записи.
-4. Откройте сохранённую запись в истории. Кнопка **Удалить запись** удаляет исходный файл, копию для просмотра, стенограмму и переписку.
+3. Кнопка **Остановить транскрибацию** снимает запись с очереди или прерывает обработку. Исходный файл сохраняется. Кнопка **Повторить транскрибацию** запускает обработку с начала.
+4. Нажмите на время рядом с репликой или темой, чтобы перейти к этому месту. Фильтр участников помогает найти реплики одного человека. Номера участников определяются по голосам в пределах одной записи.
+5. Откройте сохранённую запись в истории. Кнопка **Удалить запись** удаляет исходный файл, копию для просмотра, стенограмму и переписку.
 
 ![Автоматическая загрузка LLM-модели GigaAM v4 в Стенограф](docs/images/Screen1.png)
 
@@ -113,6 +116,22 @@ docker compose --profile chat up -d --build
 
 Если обработка завершилась ошибкой, подробности доступны по команде `docker compose logs scribe`.
 
+## Используемые компоненты
+
+- **GigaAM v4** от команды GigaChat (Сбер) переводит русскую и английскую речь в текст, расставляет знаки препинания и отмечает время произнесения слов. Код и веса модели опубликованы под лицензией MIT. [Команда Сбера](https://github.com/salute-developers), [репозиторий GigaAM](https://github.com/salute-developers/GigaAM), [лицензия кода](https://github.com/salute-developers/GigaAM/blob/e9bbf2e773eedd217c6f0d3b89b9728c41332b7d/LICENSE), [репозиторий модели](https://huggingface.co/ai-sage/GigaAM-v4).
+- **Sherpa-ONNX** от команды k2-fsa определяет, когда меняется говорящий, и объединяет реплики одного человека по голосу. Библиотека распространяется под Apache 2.0. [Команда k2-fsa](https://github.com/k2-fsa), [репозиторий Sherpa-ONNX](https://github.com/k2-fsa/sherpa-onnx), [лицензия](https://github.com/k2-fsa/sherpa-onnx/blob/v1.13.8/LICENSE).
+  - **pyannote/segmentation-3.0** от команды pyannote определяет участки речи и отмечает, где говорят одновременно несколько человек. Веса модели распространяются под MIT. [Команда pyannote](https://github.com/pyannote), [репозиторий pyannote.audio](https://github.com/pyannote/pyannote-audio), [репозиторий модели и лицензия](https://huggingface.co/pyannote/segmentation-3.0).
+  - **ERes2Net** от команды 3D-Speaker (ModelScope) сравнивает голоса, чтобы реплики одного участника получили общий номер. Код и веса используемой модели распространяются под Apache 2.0. [Команда ModelScope](https://github.com/modelscope), [репозиторий 3D-Speaker](https://github.com/modelscope/3D-Speaker), [репозиторий модели](https://www.modelscope.cn/models/iic/speech_eres2net_base_sv_zh-cn_3dspeaker_16k), [уточнение о лицензии весов](https://github.com/modelscope/3D-Speaker/issues/268).
+- **PyTorch и TorchAudio** от команды PyTorch обеспечивают работу GigaAM на процессоре и подготовку звука для распознавания. PyTorch распространяется под BSD-3-Clause, TorchAudio — под BSD-2-Clause. [Команда PyTorch](https://github.com/pytorch), [репозиторий PyTorch](https://github.com/pytorch/pytorch), [лицензия PyTorch](https://github.com/pytorch/pytorch/blob/v2.10.0/LICENSE), [репозиторий TorchAudio](https://github.com/pytorch/audio), [лицензия TorchAudio](https://github.com/pytorch/audio/blob/v2.10.0/LICENSE).
+- **ONNX Runtime** от Microsoft обеспечивает локальную работу моделей разделения голосов. Лицензия MIT. [Microsoft](https://github.com/microsoft), [репозиторий ONNX Runtime](https://github.com/microsoft/onnxruntime), [лицензия](https://github.com/microsoft/onnxruntime/blob/main/LICENSE).
+- **FFmpeg и FFprobe** от команды FFmpeg проверяют загруженные файлы, извлекают звук и готовят копию записи для просмотра в браузере. В контейнере используется стандартная сборка Debian, её исполняемые файлы распространяются под GPL версии 2 или более поздней. [Проект FFmpeg](https://ffmpeg.org/about.html), [репозиторий FFmpeg](https://github.com/FFmpeg/FFmpeg), [условия распространения пакета Debian](https://metadata.ftp-master.debian.org/changelogs/main/f/ffmpeg/ffmpeg_5.1.9-0%2Bdeb12u1_copyright).
+- **SoundFile и libsndfile** читают подготовленную звуковую дорожку для разделения голосов. SoundFile разработал Бастиан Бехтольд, лицензия BSD-3-Clause. libsndfile создал Эрик де Кастро Лопо, лицензия LGPL версии 2.1 или более поздней. [Бастиан Бехтольд](https://github.com/bastibe), [репозиторий SoundFile](https://github.com/bastibe/python-soundfile), [лицензия SoundFile](https://github.com/bastibe/python-soundfile/blob/master/LICENSE), [Эрик де Кастро Лопо](https://github.com/erikd), [репозиторий libsndfile](https://github.com/libsndfile/libsndfile), [условия libsndfile](https://github.com/libsndfile/libsndfile/blob/master/src/sndfile.c).
+- **Python 3.12** от Python Software Foundation и сообщества разработчиков выполняет серверную часть приложения. [Python Software Foundation](https://www.python.org/psf/), [репозиторий CPython](https://github.com/python/cpython/tree/3.12), [лицензия PSF версии 2](https://docs.python.org/3.12/license.html).
+- **SQLite** от Ричарда Хиппа и команды SQLite хранит учётные записи, сведения о записях и переписку на сервере приложения. Авторы передали исходный код и документацию в общественное достояние. [Команда SQLite](https://sqlite.org/crew.html), [репозиторий SQLite](https://sqlite.org/src), [условия использования](https://sqlite.org/copyright.html).
+- **Docker Engine и Docker Compose** от Docker и сообщества разработчиков собирают и запускают приложение в контейнерах. Открытый код обоих компонентов распространяется под Apache 2.0. [Команда Docker](https://github.com/docker), [репозиторий Docker Engine (Moby)](https://github.com/moby/moby), [репозиторий Docker Compose](https://github.com/docker/compose), [лицензия Moby](https://github.com/moby/moby/blob/master/LICENSE), [лицензия Compose](https://github.com/docker/compose/blob/main/LICENSE).
+- **Ollama и Qwen2.5 7B** используются, когда включены вопросы по стенограмме. Ollama запускает модель на сервере. Qwen2.5 7B от команды Qwen (Alibaba Cloud) готовит ответы и может составить паспорт проекта по итогам встречи. Ollama распространяется под MIT, модель Qwen2.5 7B Instruct — под Apache 2.0. [Команда Ollama](https://github.com/ollama), [репозиторий Ollama](https://github.com/ollama/ollama), [лицензия Ollama](https://github.com/ollama/ollama/blob/v0.13.5/LICENSE), [команда Qwen](https://huggingface.co/Qwen), [репозиторий модели и лицензия](https://huggingface.co/Qwen/Qwen2.5-7B-Instruct).
+- **nginx** изначально разработал Игорь Сысоев. При отдельной установке nginx принимает запросы по HTTP или HTTPS и передаёт их приложению. Лицензия BSD-2-Clause. [Проект nginx и авторство](https://nginx.org/en/), [репозиторий nginx](https://github.com/nginx/nginx), [лицензия](https://nginx.org/LICENSE).
+
 ## Лицензия
 
-Код приложения распространяется по [лицензии MIT](LICENSE). Она разрешает использовать, изменять и распространять код при сохранении уведомления об авторских правах и текста лицензии. У сторонних компонентов и весов моделей свои условия. [GigaAM v4](https://huggingface.co/ai-sage/GigaAM-v4), [Sherpa-ONNX и модели разделения речи](https://k2-fsa.github.io/sherpa/onnx/speaker-diarization/index.html), [Qwen2.5](https://ollama.com/library/qwen2.5).
+Код приложения распространяется по [лицензии MIT](LICENSE). Она разрешает использовать, изменять и распространять код при сохранении уведомления об авторских правах и текста лицензии. У сторонних компонентов и весов моделей свои условия, они описаны выше.

@@ -114,6 +114,7 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
 .message.user { background: #f7f4ff; border-color: #e8e1ff; }
 .message b { display: block; color: var(--subtle); margin-bottom: 3px; font-size: .77rem; }
 .notice { max-width: 800px; color: #852338; background: #fff0f2; border: 1px solid #f1ced5; border-radius: 10px; padding: 9px 12px; margin: 0 auto 12px; }
+.app-version { margin-top: 23px; text-align: center; color: var(--subtle); font-size: .79rem; }
 dialog { color: inherit; border: 1px solid var(--line); border-radius: var(--radius); width: min(420px, 92vw); padding: 24px; }
 dialog::backdrop { background: #0c102866; }
 dialog p { color: var(--subtle); margin: 9px 0 18px; }

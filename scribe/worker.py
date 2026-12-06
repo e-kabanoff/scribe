@@ -1,9 +1,8 @@
 import logging
-import subprocess
 import sys
 from threading import Event, Thread
 
-from . import accounts, chat, config, media, storage
+from . import accounts, chat, config, media, models, process, storage
 from .storage import Problem
 
 LOG = logging.getLogger(__name__)
@@ -23,15 +22,23 @@ def recognize(row):
     record_id = row["id"]
 
     def progress(phase, percent):
-        storage.update(record_id, phase=phase, percent=percent)
+        storage.progress(record_id, phase, percent)
+
+    def check_cancelled():
+        if storage.recognition_status(record_id) == "stopping":
+            raise process.Cancelled
 
     try:
         try:
-            playable, seconds = media.prepare(row, progress)
-            infer(record_id, seconds)
+            playable, seconds = media.prepare(row, progress, check_cancelled)
+            infer(record_id, seconds, check_cancelled)
         finally:
             (storage.directory(row) / "work.wav").unlink(missing_ok=True)
-        storage.finish(row, playable, seconds)
+        if not storage.finish(row, playable, seconds):
+            raise process.Cancelled
+    except process.Cancelled:
+        storage.remove_work(row)
+        storage.finish_unsuccessful(record_id)
     except Exception as exc:
         storage.remove_work(row)
         if not isinstance(exc, Problem):
@@ -39,12 +46,15 @@ def recognize(row):
         message = str(exc) if isinstance(exc, Problem) else (
             "Ошибка обработки записи. Подробности доступны в журнале службы."
         )
-        storage.update(record_id, status="failed", finished_at=storage.now(), percent=None, error=message)
+        storage.finish_unsuccessful(record_id, error=message)
 
 
-def infer(record_id, seconds):
+def infer(record_id, seconds, check_cancelled):
     # Native inference can hold the GIL for long periods. Keep it outside the HTTP process.
-    subprocess.run([sys.executable, "-m", "scribe.models", record_id, str(seconds)], check=True)
+    try:
+        process.run([sys.executable, "-m", "scribe.models", record_id, str(seconds)], check_cancelled)
+    finally:
+        models.remove_partial_downloads()
 
 
 def respond(row):
@@ -82,6 +92,7 @@ def clean_accounts(stop):
 
 
 def start():
+    models.remove_partial_downloads()
     stop = Event()
     jobs = [
         ("download", lambda: storage.claim("status", "waiting_url", status="downloading",

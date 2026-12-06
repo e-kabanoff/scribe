@@ -246,7 +246,7 @@ def purge_deleted():
     for user in ids:
         with storage.database() as db:
             records = db.execute("""SELECT id FROM records WHERE user_id=?
-                AND status NOT IN ('uploading','downloading','running')
+                AND status NOT IN ('uploading','downloading','running','stopping')
                 AND coalesce(chat_status,'')<>'running'""", (user["id"],)).fetchall()
         for row in records:
             try:

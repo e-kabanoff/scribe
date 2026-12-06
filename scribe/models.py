@@ -10,6 +10,12 @@ GIGAAM_CDN = "https://cdn.chatwm.opensmodel.sberdevices.ru/GigaAM/"
 SHERPA_RELEASES = "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
 
 
+def remove_partial_downloads():
+    for folder in ("gigaam", "speakers"):
+        for path in (config.MODELS / folder).glob("*.part"):
+            path.unlink(missing_ok=True)
+
+
 def fetch(path, url, md5=None):
     if path.is_file():
         return
@@ -118,7 +124,7 @@ def main(record_id, duration):
     row = storage.get(record_id)
 
     def progress(phase, percent):
-        storage.update(record_id, phase=phase, percent=percent)
+        storage.progress(record_id, phase, percent)
 
     result = process(storage.directory(row) / "work.wav", float(duration), progress)
     storage.write_result(row, result)

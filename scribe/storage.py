@@ -53,10 +53,12 @@ def initialize():
         """)
         accounts.initialize(db)
         interrupted = db.execute(
-            "SELECT * FROM records WHERE status IN ('uploading','downloading','running')"
+            "SELECT * FROM records WHERE status IN ('uploading','downloading','running','stopping')"
         ).fetchall()
         db.execute("""UPDATE records SET status='failed', finished_at=?, percent=NULL,
             error='Служба перезапустилась во время распознавания.' WHERE status='running'""", (now(),))
+        db.execute("""UPDATE records SET status='stopped', finished_at=?, phase='Остановлено', percent=NULL
+            WHERE status='stopping'""", (now(),))
         db.execute("""UPDATE records SET status='upload_failed', source_url=NULL, percent=NULL,
             error='Загрузка прервалась при перезапуске.' WHERE status IN ('uploading','downloading')""")
         db.execute("""UPDATE records SET chat_status=NULL, revision=revision+1,
@@ -65,7 +67,7 @@ def initialize():
     for row in deleting:
         purge(row["id"])
     for row in interrupted:
-        if row["status"] == "running":
+        if row["status"] in {"running", "stopping"}:
             remove_work(row)
         else:
             (directory(row) / "upload.part").unlink(missing_ok=True)
@@ -129,11 +131,33 @@ def history(actor):
 def enqueue(record_id):
     with database() as db:
         changed = db.execute("""UPDATE records SET status='queued', started_at=NULL, finished_at=NULL,
-            error=NULL, phase='В очереди', percent=NULL WHERE id=? AND status IN ('ready','failed')""",
+            error=NULL, phase='В очереди', percent=NULL WHERE id=? AND status IN ('ready','failed','stopped')""",
             (record_id,)).rowcount
         if not changed:
             row_for(db, record_id)
             raise Problem("Эту запись сейчас нельзя поставить в очередь.", 409)
+
+
+def request_stop(record_id):
+    with database() as db:
+        changed = db.execute("""UPDATE records SET
+            status=CASE status WHEN 'queued' THEN 'stopped' ELSE 'stopping' END,
+            phase=CASE status WHEN 'queued' THEN 'Остановлено' ELSE 'Остановка' END,
+            finished_at=CASE status WHEN 'queued' THEN ? ELSE finished_at END,
+            percent=NULL WHERE id=? AND status IN ('queued','running')""", (now(), record_id)).rowcount
+        if not changed and row_for(db, record_id)["status"] not in {"stopping", "stopped"}:
+            raise Problem("Транскрибация этой записи сейчас не выполняется.", 409)
+
+
+def recognition_status(record_id):
+    with database() as db:
+        return db.execute("SELECT status FROM records WHERE id=?", (record_id,)).fetchone()["status"]
+
+
+def progress(record_id, phase, percent):
+    with database() as db:
+        db.execute("UPDATE records SET phase=?, percent=? WHERE id=? AND status='running'",
+                   (phase, percent, record_id))
 
 
 def claim(status_column, waiting, **values):
@@ -158,8 +182,20 @@ def remove_work(row):
 
 
 def finish(row, media, duration):
-    update(row["id"], status="done", phase="Готово", percent=100,
-           finished_at=now(), media=media, duration=duration)
+    with database() as db:
+        return db.execute("""UPDATE records SET status='done', phase='Готово', percent=100,
+            finished_at=?, media=?, duration=? WHERE id=? AND status='running'""",
+            (now(), media, duration, row["id"])).rowcount == 1
+
+
+def finish_unsuccessful(record_id, error=None):
+    with database() as db:
+        db.execute("""UPDATE records SET
+            status=CASE status WHEN 'stopping' THEN 'stopped' ELSE 'failed' END,
+            phase=CASE status WHEN 'stopping' THEN 'Остановлено' ELSE phase END,
+            error=CASE status WHEN 'stopping' THEN NULL ELSE ? END,
+            finished_at=?, percent=NULL WHERE id=? AND status IN ('running','stopping')""",
+            (error, now(), record_id))
 
 
 def enqueue_chat(record_id, prompt):
@@ -196,7 +232,7 @@ def delete_record(record_id, actor):
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         row = row_for(db, record_id, actor)
-        if row["chat_status"] == "running" or row["status"] in {"uploading", "downloading", "running"}:
+        if row["chat_status"] == "running" or row["status"] in {"uploading", "downloading", "running", "stopping"}:
             raise Problem("Дождитесь завершения текущей операции.", 409)
         db.execute("UPDATE records SET status='deleting', chat_status=NULL WHERE id=?", (record_id,))
     try:

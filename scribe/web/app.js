@@ -4,7 +4,8 @@ const byId = (id) => document.getElementById(id);
 const statuses = {
   uploading: "Загрузка файла", waiting_url: "Загрузка в очереди", downloading: "Загрузка по ссылке",
   upload_failed: "Ошибка загрузки", ready: "Готово к транскрибации", queued: "В очереди",
-  running: "Обработка записи", done: "Стенограмма готова", failed: "Ошибка транскрибации",
+  running: "Обработка записи", stopping: "Остановка транскрибации", stopped: "Транскрибация остановлена",
+  done: "Стенограмма готова", failed: "Ошибка транскрибации",
   deleting: "Удаление записи",
 };
 const dateFormat = new Intl.DateTimeFormat("ru-RU", {dateStyle: "medium", timeStyle: "medium"});
@@ -213,18 +214,20 @@ function showRecord(record) {
     ? dateLabel(record.created_at) + " · " + record.owner : dateLabel(record.created_at);
   byId("status-name").textContent = statuses[status];
   const uploading = ["uploading", "waiting_url", "downloading"].includes(status);
-  const busy = ["uploading", "downloading", "running"].includes(status) || record.chat_status === "running";
+  const busy = ["uploading", "downloading", "running", "stopping"].includes(status) || record.chat_status === "running";
+  const cancellable = ["queued", "running"].includes(status);
   byId("status-detail").textContent = record.error ||
     (uploading && record.size ? "Получено " + sizeLabel(record.size) : status === "ready" ?
       "Файл сохранён. Запустите распознавание, когда будете готовы." :
       status === "done" ? "Длительность " + timeLabel(record.duration) : "");
   const start = byId("start");
-  start.hidden = !["ready", "failed"].includes(status);
-  start.textContent = status === "failed" ? "Повторить транскрибацию" : "Запустить транскрибацию";
+  start.hidden = !["ready", "failed", "stopped"].includes(status);
+  start.textContent = status === "ready" ? "Запустить транскрибацию" : "Повторить транскрибацию";
+  byId("stop").hidden = !cancellable;
   byId("delete-record").disabled = busy;
   byId("record-progress").hidden = !(uploading || ["queued", "running"].includes(status));
   setProgress("record", record.phase || statuses[status], record.percent);
-  byId("run-times").hidden = !record.started_at;
+  byId("run-times").hidden = !(record.started_at || record.finished_at);
   byId("started").textContent = dateLabel(record.started_at);
   byId("finished").textContent = dateLabel(record.finished_at);
   byId("chat-info").textContent = record.chat_error ||
@@ -482,6 +485,7 @@ function navigate() {
   byId("status-name").textContent = "";
   byId("status-detail").textContent = "";
   byId("record-progress").hidden = byId("run-times").hidden = byId("start").hidden = true;
+  byId("stop").hidden = true;
   byId("delete-record").disabled = true;
   byId("result-view").hidden = true;
   const ready = Boolean(sessionUser && !sessionUser.must_change);
@@ -613,6 +617,10 @@ byId("start").addEventListener("click", (event) => {
   const id = selectedId();
   act(event.currentTarget, () => api(recordPath(id) + "/start", "POST"), showRecord);
 });
+byId("stop").addEventListener("click", (event) => {
+  const id = selectedId();
+  act(event.currentTarget, () => api(recordPath(id) + "/stop", "POST"), showRecord);
+});
 byId("chat-form").addEventListener("submit", (event) => {
   event.preventDefault();
   if (!current || current.chat_status || byId("send").disabled) return;
@@ -634,7 +642,11 @@ window.addEventListener("hashchange", navigate);
 
 async function initialize() {
   try {
-    const {user, policy} = await api("api/session");
+    const {user, policy, version} = await api("api/session");
+    if (version) {
+      byId("app-version").textContent = "Версия " + version;
+      byId("app-version").hidden = false;
+    }
     showSession(user, policy);
   } catch (error) {
     notice(error.message);
