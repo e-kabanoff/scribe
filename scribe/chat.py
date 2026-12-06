@@ -1,4 +1,5 @@
 import json
+import sys
 from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
 
@@ -21,14 +22,24 @@ def request(endpoint, body, timeout):
         config.OLLAMA + endpoint, data=json.dumps(body).encode("utf-8"),
         headers={"Content-Type": "application/json"},
     ), timeout=timeout) as response:
-        return json.load(response)
+        if not body.get("stream"):
+            return json.load(response)
+        parts = []
+        for line in response:
+            item = json.loads(line)
+            if item.get("error"):
+                raise Problem("Ollama не смогла завершить ответ. Проверьте журнал службы.")
+            parts.append(item.get("message", {}).get("content", ""))
+            if item.get("done"):
+                return "".join(parts)
+        raise Problem("Ollama прервала ответ.")
 
 
 def generate(prompt, history=(), limit=1400):
     messages = [{"role": "system", "content": SYSTEM}, *history, {"role": "user", "content": prompt}]
-    body = {"model": config.CHAT_MODEL, "messages": messages, "stream": False,
+    body = {"model": config.CHAT_MODEL, "messages": messages, "stream": True,
             "options": {"num_ctx": CONTEXT, "num_predict": limit, "temperature": 0.2}}
-    answer = request("/api/chat", body, 900)["message"]["content"].strip()
+    answer = request("/api/chat", body, 900).strip()
     if not answer:
         raise Problem("Языковая модель вернула пустой ответ.")
     return answer
@@ -53,10 +64,13 @@ def chunks(lines):
 def answer(row):
     result = json.loads((storage.directory(row) / "result.json").read_text(encoding="utf-8"))
     messages = storage.messages(row["id"])
-    question = messages[-1]["text"]
+    index = next((i for i, item in enumerate(messages) if item["id"] == row["chat_prompt_id"]), None)
+    if index is None:
+        raise Problem("Вопрос удалён.")
+    question = messages[index]["text"]
     history = []
     budget = 2200
-    for message in reversed(messages[:-1]):
+    for message in reversed(messages[:index]):
         length = len(message["text"].encode("utf-8"))
         if length > budget:
             break
@@ -91,3 +105,10 @@ def answer(row):
         return generate(f"Материалы встречи:\n{materials[0]}\n\nЗапрос пользователя:\n{question}", history)
     except (URLError, TimeoutError, OSError, KeyError) as exc:
         raise Problem("Языковая модель недоступна или не успела ответить. Проверьте службу Ollama.") from exc
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps({"answer": answer(storage.get(sys.argv[1]))}))
+    except Problem as exc:
+        print(json.dumps({"error": str(exc)}))

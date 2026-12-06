@@ -18,8 +18,9 @@ STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/fox.png": ("fox.png", "image/png"),
 }
-RECORD_ROUTE = re.compile(r"/api/records/([a-f0-9]{32})(?:/(start|stop|media|result|chat))?")
+RECORD_ROUTE = re.compile(r"/api/records/([a-f0-9]{32})(?:/(start|stop|media|result|chat|chat/stop|rename|chat/[0-9]{1,16}))?")
 USER_ROUTE = re.compile(r"/api/admin/users/([1-9][0-9]{0,17})(?:/(block|unblock))?")
 SESSION_COOKIE = "scribe_session"
 LOG = logging.getLogger(__name__)
@@ -136,6 +137,9 @@ class Handler(BaseHTTPRequestHandler):
         if reading and path == "/api/admin/users":
             self.json(accounts.users())
             return
+        if self.command == "DELETE" and path == "/api/admin/records":
+            self.json({"deleted": storage.purge_library()})
+            return
         if self.command == "POST" and path == "/api/admin/policy":
             self.json(accounts.change_policy(self.json_object()))
             return
@@ -234,6 +238,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         if actor["must_change"]:
             raise Problem("Для продолжения смените начальный пароль.", 403)
+        if self.command == "POST" and path == "/api/profile/theme":
+            accounts.set_theme(actor["id"], self.json_body("theme", 5))
+            self.json({"ok": True})
+            return
+        if self.command == "DELETE" and path == "/api/profile/records":
+            self.json({"deleted": storage.purge_library(actor["id"])})
+            return
         if path.startswith("/api/admin/"):
             self.admin_route(path, actor, reading)
             return
@@ -274,6 +285,15 @@ class Handler(BaseHTTPRequestHandler):
         elif self.command == "POST" and action == "stop":
             storage.request_stop(record_id)
             self.json(storage.public(storage.get(record_id)), 202)
+        elif self.command == "POST" and action == "rename":
+            storage.rename(record_id, self.json_body("name", 255))
+            self.json(storage.public(storage.get(record_id)))
+        elif self.command == "POST" and action == "chat/stop":
+            storage.request_chat_stop(record_id)
+            self.json(storage.public(storage.get(record_id)), 202)
+        elif self.command == "DELETE" and action and action.startswith("chat/") and action[5:].isdigit():
+            storage.delete_message(record_id, int(action[5:]))
+            self.json(storage.public(storage.get(record_id)))
         elif reading and action == "media" and row["status"] == "done":
             self.serve_media(row)
         elif reading and action == "result" and row["status"] == "done":

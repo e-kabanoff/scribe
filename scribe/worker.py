@@ -1,8 +1,9 @@
+import json
 import logging
 import sys
 from threading import Event, Thread
 
-from . import accounts, chat, config, media, models, process, storage
+from . import accounts, config, media, models, process, storage
 from .storage import Problem
 
 LOG = logging.getLogger(__name__)
@@ -58,15 +59,22 @@ def infer(record_id, seconds, check_cancelled):
 
 
 def respond(row):
+    record_id = row["id"]
+
+    def check_cancelled():
+        if storage.get(record_id)["chat_status"] == "stopping":
+            raise process.Cancelled
+
     try:
-        answer = chat.answer(row)
-    except Exception as exc:
-        if not isinstance(exc, Problem):
-            LOG.exception("Chat %s failed", row["id"])
-        message = str(exc) if isinstance(exc, Problem) else "Не удалось подготовить ответ."
-        storage.finish_chat(row["id"], error=message)
+        result = json.loads(process.run([sys.executable, "-m", "scribe.chat", record_id],
+                                        check_cancelled, capture_output=True))
+    except process.Cancelled:
+        storage.finish_chat(record_id)
+    except Exception:
+        LOG.exception("Chat %s failed", record_id)
+        storage.finish_chat(record_id, error="Не удалось подготовить ответ.")
     else:
-        storage.finish_chat(row["id"], answer=answer)
+        storage.finish_chat(record_id, **result)
 
 
 def watch(stop, take, handle):

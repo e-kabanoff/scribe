@@ -52,6 +52,10 @@ def initialize():
             CREATE INDEX IF NOT EXISTS messages_record ON messages(record_id, id);
         """)
         accounts.initialize(db)
+        if not any(c["name"] == "created_at" for c in db.execute("PRAGMA table_info(messages)")):
+            db.execute("ALTER TABLE messages ADD COLUMN created_at TEXT")
+        if not any(c["name"] == "chat_prompt_id" for c in db.execute("PRAGMA table_info(records)")):
+            db.execute("ALTER TABLE records ADD COLUMN chat_prompt_id INTEGER")
         interrupted = db.execute(
             "SELECT * FROM records WHERE status IN ('uploading','downloading','running','stopping')"
         ).fetchall()
@@ -62,7 +66,8 @@ def initialize():
         db.execute("""UPDATE records SET status='upload_failed', source_url=NULL, percent=NULL,
             error='Загрузка прервалась при перезапуске.' WHERE status IN ('uploading','downloading')""")
         db.execute("""UPDATE records SET chat_status=NULL, revision=revision+1,
-            chat_error='Подготовка ответа прервалась при перезапуске.' WHERE chat_status='running'""")
+            chat_prompt_id=NULL, chat_error='Подготовка ответа прервалась при перезапуске.'
+            WHERE chat_status IN ('running','stopping') OR (chat_status='queued' AND chat_prompt_id IS NULL)""")
         deleting = db.execute("SELECT id FROM records WHERE status='deleting'").fetchall()
     for row in deleting:
         purge(row["id"])
@@ -205,22 +210,67 @@ def enqueue_chat(record_id, prompt):
         if not changed:
             row_for(db, record_id)
             raise Problem("Дождитесь готовности записи или предыдущего ответа.", 409)
-        db.execute("INSERT INTO messages (record_id,role,text) VALUES (?,'user',?)", (record_id, prompt))
+        prompt_id = add_message(db, record_id, "user", prompt)
+        db.execute("UPDATE records SET chat_prompt_id=? WHERE id=?", (prompt_id, record_id))
+
+
+def add_message(db, record_id, role, content):
+    # Keep identifiers distinct even when the most recent message was deleted.
+    message_id = uuid.uuid4().int & ((1 << 53) - 1)
+    db.execute("INSERT INTO messages (id,record_id,role,text,created_at) VALUES (?,?,?,?,?)",
+               (message_id, record_id, role, content, datetime.now(timezone.utc).isoformat()))
+    return message_id
 
 
 def messages(record_id):
     with database() as db:
         return [dict(row) for row in db.execute(
-            "SELECT role,text FROM messages WHERE record_id=? ORDER BY id", (record_id,)
+            "SELECT id,role,text,created_at FROM messages WHERE record_id=? ORDER BY created_at,id", (record_id,)
         )]
 
 
 def finish_chat(record_id, answer=None, error=None):
     with database() as db:
-        if answer:
-            db.execute("INSERT INTO messages (record_id,role,text) VALUES (?,'assistant',?)", (record_id, answer))
-        db.execute("UPDATE records SET chat_status=NULL, chat_error=?, revision=revision+1 WHERE id=?",
-                   (error, record_id))
+        db.execute("BEGIN IMMEDIATE")
+        row = row_for(db, record_id)
+        if row["chat_status"] == "running" and answer:
+            add_message(db, record_id, "assistant", answer)
+        if row["chat_status"] in {"running", "stopping"}:
+            db.execute("""UPDATE records SET chat_status=NULL, chat_prompt_id=NULL, chat_error=?,
+                revision=revision+1 WHERE id=?""",
+                ("Ответ остановлен." if row["chat_status"] == "stopping" else error, record_id))
+
+
+def stop_chat(db, record_id):
+    db.execute("""UPDATE records SET
+        chat_status=CASE chat_status WHEN 'queued' THEN NULL ELSE 'stopping' END,
+        chat_prompt_id=CASE chat_status WHEN 'queued' THEN NULL ELSE chat_prompt_id END,
+        chat_error='Ответ остановлен.', revision=revision+1
+        WHERE id=? AND chat_status IN ('queued','running')""", (record_id,))
+
+
+def request_chat_stop(record_id):
+    with database() as db:
+        stop_chat(db, record_id)
+
+
+def delete_message(record_id, message_id):
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = row_for(db, record_id)
+        if not db.execute("DELETE FROM messages WHERE id=? AND record_id=?", (message_id, record_id)).rowcount:
+            raise Problem("Сообщение не найдено.", 404)
+        if row["chat_prompt_id"] == message_id:
+            stop_chat(db, record_id)
+        db.execute("UPDATE records SET revision=revision+1 WHERE id=?", (record_id,))
+
+
+def rename(record_id, name):
+    with database() as db:
+        if not db.execute("""UPDATE records SET name=? WHERE id=?
+            AND status NOT IN ('waiting_url','downloading','deleting')""", (name, record_id)).rowcount:
+            row_for(db, record_id)
+            raise Problem("Дождитесь завершения загрузки записи.", 409)
 
 
 def purge(record_id, actor=None):
@@ -228,11 +278,27 @@ def purge(record_id, actor=None):
         delete_record(record_id, actor)
 
 
+def purge_library(user_id=None):
+    with PURGE_LOCK:
+        with database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute("""SELECT id,status,chat_status FROM records
+                WHERE (? IS NULL OR user_id=?)""", (user_id, user_id)).fetchall()
+            if any(row["status"] in {"uploading", "downloading", "running", "stopping"}
+                   or row["chat_status"] in {"running", "stopping"} for row in rows):
+                raise Problem("Дождитесь завершения загрузки, транскрибации или ответа и повторите удаление.", 409)
+            db.execute("""UPDATE records SET status='deleting', chat_status=NULL, chat_prompt_id=NULL
+                WHERE (? IS NULL OR user_id=?)""", (user_id, user_id))
+        for row in rows:
+            delete_record(row["id"], None)
+    return len(rows)
+
+
 def delete_record(record_id, actor):
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         row = row_for(db, record_id, actor)
-        if row["chat_status"] == "running" or row["status"] in {"uploading", "downloading", "running", "stopping"}:
+        if row["chat_status"] in {"running", "stopping"} or row["status"] in {"uploading", "downloading", "running", "stopping"}:
             raise Problem("Дождитесь завершения текущей операции.", 409)
         db.execute("UPDATE records SET status='deleting', chat_status=NULL WHERE id=?", (record_id,))
     try:

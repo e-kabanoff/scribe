@@ -3,30 +3,44 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f6f7fb">
-  <title>Стенограф</title>
+  <meta name="theme-color" content="#ffffff">
+  <title>Писец</title>
+  <link rel="icon" href="fox.png">
   <link rel="stylesheet" href="style.css">
   <script src="app.js" defer></script>
 </head>
 <body class="account-layout">
   <aside class="sidebar" id="sidebar" hidden>
-    <a class="brand" href="#" id="home"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>Стенограф</a>
-    <button class="primary new-record" id="new-record"><span aria-hidden="true">＋</span> Новая запись</button>
-    <nav aria-label="История записей">
-      <h2>История записей</h2>
-      <div id="history"></div>
-    </nav>
-    <div class="account-actions">
-      <p class="account-name" id="account-name"></p>
-      <button class="secondary" type="button" id="open-admin" hidden>Пользователи и пароли</button>
-      <button class="secondary" type="button" id="open-password">Изменить пароль</button>
-      <button class="secondary" type="button" id="logout">Выйти</button>
+    <div class="sidebar-head">
+      <a class="brand" href="#" id="home"><img class="brand-mark" src="fox.png" alt=""><span>Писец</span></a>
+      <button class="sidebar-toggle" type="button" id="sidebar-toggle" aria-expanded="true"
+              aria-controls="sidebar-content" aria-label="Свернуть меню">☰</button>
+    </div>
+    <div id="sidebar-content">
+      <button class="primary new-record" id="new-record"><span aria-hidden="true">＋</span> Новая запись</button>
+      <nav aria-label="История записей">
+        <h2>История записей</h2>
+        <div id="history"></div>
+        <div id="history-resize" role="separator" aria-orientation="horizontal"
+             aria-label="Высота истории записей" aria-controls="history" aria-valuemin="90"
+             aria-valuemax="900" aria-valuenow="320" tabindex="0"></div>
+      </nav>
+      <div class="account-actions">
+        <button class="secondary account-name" type="button" id="account-name" aria-haspopup="dialog"></button>
+        <label class="theme-switch">Тёмная тема <input id="theme-toggle" type="checkbox" role="switch"><span aria-hidden="true"></span></label>
+        <button class="secondary" type="button" id="open-admin" hidden>Администрирование</button>
+        <button class="secondary" type="button" id="logout">Выйти</button>
+        <div class="sidebar-footer">
+          <span id="sidebar-version"></span>
+          <a href="https://github.com/e-kabanoff/scribe">GitHub</a>
+        </div>
+      </div>
     </div>
   </aside>
   <main>
     <div id="notice" class="notice" role="alert" hidden></div>
     <section id="auth-view" class="screen account-screen" hidden>
-      <header class="page-head"><h1>Стенограф</h1></header>
+      <header class="page-head"><h1 class="login-brand"><img class="brand-mark" src="fox.png" alt="">Писец</h1></header>
       <div class="card account-card">
         <div class="tabs" aria-label="Доступ к приложению">
           <button type="button" class="tab selected" id="login-tab" aria-pressed="true">Вход</button>
@@ -62,7 +76,7 @@
       </div>
     </section>
     <section id="admin-view" class="screen" hidden>
-      <header class="page-head"><h1>Пользователи и пароли</h1></header>
+      <header class="page-head"><h1>Администрирование</h1></header>
       <div class="admin-grid">
         <section class="card account-card">
           <h2>Пользователи</h2>
@@ -84,6 +98,11 @@
           </form>
         </section>
       </div>
+      <section class="card account-card library-control">
+        <h2>Записи</h2>
+        <p class="muted">Удаление очищает историю всех пользователей. Учётные записи и настройки сохраняются.</p>
+        <button type="button" class="danger" id="clear-library">Очистить все записи</button>
+      </section>
     </section>
     <section id="upload-view" class="screen upload-screen" hidden>
       <header class="page-head">
@@ -145,34 +164,64 @@
         <div class="result-grid">
           <div>
             <section id="player" class="card player" aria-label="Проигрыватель записи"></section>
-            <section class="card transcript">
-              <div class="section-head"><h2>Стенограмма</h2><label><span class="sr-only">Участник</span>
+            <details class="card transcript" open>
+              <summary>Стенограмма</summary>
+              <div class="section-head"><label><span class="sr-only">Участник</span>
                 <select id="speaker-filter"><option value="">Все участники</option></select>
               </label></div>
               <div id="transcript"></div>
-            </section>
+            </details>
           </div>
           <div class="result-aside">
-            <section class="card topics">
-              <h2>Темы разговора</h2>
+            <details class="card topics" open>
+              <summary>Темы разговора</summary>
               <div id="topics"></div>
-            </section>
-            <section class="card chat" id="chat" hidden>
-              <h2>Вопросы по записи</h2>
+            </details>
+            <details class="card chat" id="chat" open hidden>
+              <summary>Вопросы по записи</summary>
               <div id="messages" aria-live="polite"></div>
               <p id="chat-info" class="muted" aria-live="polite"></p>
               <form id="chat-form">
                 <label for="prompt" class="sr-only">Ваш вопрос</label>
-                <textarea id="prompt" rows="3" maxlength="600" required placeholder="Составь паспорт проекта по итогам встречи"></textarea>
+                <textarea id="prompt" rows="3" maxlength="600" placeholder="Составь короткое резюме встречи"></textarea>
                 <button class="primary" id="send" type="submit">Отправить</button>
               </form>
-            </section>
+            </details>
           </div>
         </div>
       </div>
     </section>
     <footer class="app-version" id="app-version" hidden></footer>
   </main>
+  <dialog id="profile-dialog" aria-labelledby="profile-title">
+    <h2 id="profile-title">Личный кабинет</h2>
+    <p id="profile-name"></p>
+    <div class="profile-actions">
+      <button type="button" class="secondary" id="open-password">Изменить пароль</button>
+      <button type="button" class="danger" id="clear-own-records">Удалить мои записи</button>
+    </div>
+    <form method="dialog" class="dialog-actions"><button class="secondary">Закрыть</button></form>
+  </dialog>
+  <dialog id="clear-records-dialog" aria-labelledby="clear-title">
+    <h2 id="clear-title">Удалить записи?</h2>
+    <p id="clear-description"></p>
+    <p id="clear-error" class="muted" role="alert"></p>
+    <div class="dialog-actions">
+      <button type="button" class="secondary" id="clear-cancel" autofocus>Отмена</button>
+      <button type="button" class="danger-solid" id="clear-confirm">Удалить записи</button>
+    </div>
+  </dialog>
+  <dialog id="rename-dialog">
+    <form id="rename-form" class="account-form">
+      <h2>Переименовать запись</h2>
+      <label for="rename-title">Название записи</label>
+      <input id="rename-title" maxlength="255" required>
+      <div class="dialog-actions">
+        <button type="button" class="secondary" id="rename-cancel">Отмена</button>
+        <button type="submit" class="primary" id="rename-submit">Сохранить</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="delete-dialog">
     <form method="dialog">
       <h2>Удалить запись?</h2>

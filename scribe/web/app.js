@@ -88,6 +88,7 @@ function authMode(register) {
 
 function showSession(user, policy) {
   sessionUser = user;
+  applyTheme(user?.theme || "light");
   if (policy) passwordPolicy = policy;
   settings = undefined;
   byId("auth-form").reset();
@@ -96,6 +97,12 @@ function showSession(user, policy) {
   byId("users").replaceChildren();
   authMode(false);
   navigate();
+}
+
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  byId("theme-toggle").checked = theme === "dark";
+  document.querySelector('meta[name="theme-color"]').content = theme === "dark" ? "#000000" : "#ffffff";
 }
 
 function useSettings(data) {
@@ -178,32 +185,52 @@ function uploadFile(file) {
 
 function showHistory(records) {
   const history = byId("history");
+  const signature = JSON.stringify([selectedId(), sessionUser?.is_admin,
+    records.map(({id, name, owner, status, created_at}) => [id, name, owner, status, created_at])]);
+  if (history.dataset.signature === signature && history.childElementCount) return;
+  history.dataset.signature = signature;
   if (!records.length) {
     if (!history.querySelector(".history-empty")) history.replaceChildren(node("p", "history-empty", "Пока нет записей"));
     return;
   }
-  const existing = new Map([...history.querySelectorAll("button")].map((item) => [item.dataset.id, item]));
-  const items = records.map((record) => {
-    let button = existing.get(record.id);
-    if (!button) {
-      button = node("button", "history-item");
-      button.type = "button";
-      button.dataset.id = record.id;
-      button.addEventListener("click", () => { location.hash = record.id; });
-      button.append(node("span", "history-name"), node("span", "history-meta"));
-    }
+  const groups = new Map();
+  const items = [];
+  for (const record of records) {
+    const row = node("div", "history-row");
+    const button = node("button", "history-item");
+    button.type = "button";
+    button.addEventListener("click", () => { location.hash = record.id; });
     const isCurrent = record.id === selectedId();
     button.classList.toggle("active", isCurrent);
     if (isCurrent) button.setAttribute("aria-current", "page");
-    else button.removeAttribute("aria-current");
-    button.firstChild.textContent = record.name;
-    button.lastChild.textContent = sessionUser?.is_admin
-      ? record.owner + " · " + statuses[record.status] : statuses[record.status];
-    return button;
-  });
-  if (items.length !== history.children.length || items.some((item, index) => history.children[index] !== item)) {
-    history.replaceChildren(...items);
+    button.append(node("span", "history-name", record.name),
+      node("span", "history-meta", dateLabel(record.created_at)),
+      node("span", "history-meta", statuses[record.status]));
+    const edit = node("button", "history-edit", "✎");
+    edit.type = "button";
+    edit.disabled = ["waiting_url", "downloading", "deleting"].includes(record.status);
+    edit.setAttribute("aria-label", "Переименовать запись " + record.name);
+    edit.addEventListener("click", () => {
+      const dialog = byId("rename-dialog");
+      dialog.dataset.id = record.id;
+      byId("rename-title").value = record.name;
+      dialog.showModal();
+      byId("rename-title").select();
+    });
+    row.append(button, edit);
+    if (sessionUser?.is_admin) {
+      if (!groups.has(record.owner)) {
+        const group = node("section", "history-group");
+        group.append(node("h3", "", record.owner));
+        groups.set(record.owner, group);
+        items.push(group);
+      }
+      groups.get(record.owner).append(row);
+    } else {
+      items.push(row);
+    }
   }
+  history.replaceChildren(...items);
 }
 
 function showRecord(record) {
@@ -214,7 +241,8 @@ function showRecord(record) {
     ? dateLabel(record.created_at) + " · " + record.owner : dateLabel(record.created_at);
   byId("status-name").textContent = statuses[status];
   const uploading = ["uploading", "waiting_url", "downloading"].includes(status);
-  const busy = ["uploading", "downloading", "running", "stopping"].includes(status) || record.chat_status === "running";
+  const busy = ["uploading", "downloading", "running", "stopping"].includes(status) ||
+    ["running", "stopping"].includes(record.chat_status);
   const cancellable = ["queued", "running"].includes(status);
   byId("status-detail").textContent = record.error ||
     (uploading && record.size ? "Получено " + sizeLabel(record.size) : status === "ready" ?
@@ -230,10 +258,17 @@ function showRecord(record) {
   byId("run-times").hidden = !(record.started_at || record.finished_at);
   byId("started").textContent = dateLabel(record.started_at);
   byId("finished").textContent = dateLabel(record.finished_at);
-  byId("chat-info").textContent = record.chat_error ||
+  byId("chat-info").textContent = record.chat_status === "stopping" ? "Останавливаем ответ…" : record.chat_error ||
     (record.chat_status === "running" ? "Служба готовит ответ. Первый запрос может занять больше времени." :
       record.chat_status === "queued" ? "Вопрос в очереди." : "");
-  byId("send").disabled = Boolean(record.chat_status);
+  updateChatControl(record.chat_status);
+}
+
+function updateChatControl(status) {
+  const send = byId("send");
+  send.textContent = status ? "■ Стоп" : "Отправить";
+  send.disabled = status === "stopping";
+  byId("prompt").readOnly = Boolean(status);
 }
 
 function timeLabel(value) {
@@ -315,6 +350,7 @@ function showResult(record, payload) {
     button.type = "button";
     button.append(node("span", "time-link", timeLabel(topic.start)), node("span", "", topic.title));
     button.addEventListener("click", () => {
+      byId("transcript").closest("details").open = true;
       if (byId("speaker-filter").value) {
         byId("speaker-filter").value = "";
         showLines();
@@ -339,7 +375,18 @@ function showMessages(messages) {
   const box = byId("messages");
   const items = messages.map((message) => {
     const entry = node("article", "message " + message.role);
-    entry.append(node("b", "", message.role === "user" ? "Вы" : "Ответ по записи"));
+    const header = node("div", "message-heading");
+    const details = node("div");
+    details.append(node("b", "", message.role === "user" ? "Вы" : "Ответ по записи"),
+      node("span", "muted", message.created_at ? dateLabel(message.created_at) : "Время неизвестно"));
+    const remove = node("button", "history-edit", "×");
+    remove.type = "button";
+    remove.setAttribute("aria-label", "Удалить сообщение");
+    const id = current.id;
+    remove.addEventListener("click", () => act(remove,
+      () => api(recordPath(id) + "/chat/" + message.id, "DELETE"), showRecord));
+    header.append(details, remove);
+    entry.append(header);
     for (const part of message.text.split(/(\[\d{2}:\d{2}:\d{2}\])/)) {
       if (message.role === "assistant" && /^\[\d{2}:\d{2}:\d{2}\]$/.test(part)) {
         const [h, m, s] = part.slice(1, -1).split(":").map(Number);
@@ -560,7 +607,88 @@ for (const id of ["logout", "password-logout"]) {
   }));
 }
 byId("open-admin").addEventListener("click", () => { location.hash = "admin"; });
-byId("open-password").addEventListener("click", () => { location.hash = "password"; });
+byId("account-name").addEventListener("click", () => {
+  byId("profile-name").textContent = sessionUser.username;
+  byId("profile-dialog").showModal();
+});
+byId("open-password").addEventListener("click", () => {
+  byId("profile-dialog").close();
+  location.hash = "password";
+});
+byId("sidebar-toggle").addEventListener("click", () => {
+  const collapsed = document.body.classList.toggle("sidebar-collapsed");
+  byId("sidebar-content").hidden = collapsed;
+  byId("sidebar-toggle").setAttribute("aria-expanded", String(!collapsed));
+  byId("sidebar-toggle").setAttribute("aria-label", collapsed ? "Развернуть меню" : "Свернуть меню");
+});
+
+const resizeHistory = byId("history-resize");
+function setHistoryHeight(value) {
+  const height = Math.round(Math.max(90, Math.min(900, value)));
+  byId("history").style.height = height + "px";
+  resizeHistory.setAttribute("aria-valuenow", String(height));
+}
+let historyDrag;
+resizeHistory.addEventListener("pointerdown", (event) => {
+  if (event.button !== 0 || !event.isPrimary) return;
+  historyDrag = {y: event.clientY, height: byId("history").getBoundingClientRect().height};
+  resizeHistory.setPointerCapture(event.pointerId);
+});
+resizeHistory.addEventListener("pointermove", (event) => {
+  if (historyDrag && event.isPrimary) setHistoryHeight(historyDrag.height + event.clientY - historyDrag.y);
+});
+resizeHistory.addEventListener("lostpointercapture", () => { historyDrag = null; });
+resizeHistory.addEventListener("keydown", (event) => {
+  const height = byId("history").getBoundingClientRect().height;
+  const values = {ArrowUp: height - 20, ArrowDown: height + 20, Home: 90, End: 900};
+  if (!(event.key in values)) return;
+  event.preventDefault();
+  setHistoryHeight(values[event.key]);
+});
+
+function confirmLibraryClear(all) {
+  const dialog = byId("clear-records-dialog");
+  dialog.dataset.scope = all ? "all" : "own";
+  byId("clear-description").textContent = all
+    ? "Записи всех пользователей, их исходные файлы, стенограммы и переписка будут удалены."
+    : "Все ваши записи, их исходные файлы, стенограммы и переписка будут удалены.";
+  byId("clear-error").textContent = "";
+  dialog.showModal();
+}
+byId("clear-library").addEventListener("click", () => confirmLibraryClear(true));
+byId("clear-own-records").addEventListener("click", () => confirmLibraryClear(false));
+byId("clear-cancel").addEventListener("click", () => byId("clear-records-dialog").close());
+byId("clear-confirm").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  const dialog = byId("clear-records-dialog");
+  const all = dialog.dataset.scope === "all";
+  const version = generation;
+  button.disabled = true;
+  byId("clear-cancel").disabled = true;
+  byId("clear-error").textContent = "";
+  try {
+    const data = await api(all ? "api/admin/records" : "api/profile/records", "DELETE");
+    dialog.close();
+    if (byId("profile-dialog").open) byId("profile-dialog").close();
+    if (version === generation) {
+      if (all) await loadUsers();
+      else if (selectedId()) {
+        history.replaceState(null, "", location.pathname);
+        navigate();
+      } else if (location.hash === "#admin") await loadUsers();
+      else navigate();
+      notice("Удалено записей: " + data.deleted);
+    }
+  } catch (error) {
+    byId("clear-error").textContent = error.message;
+  } finally {
+    button.disabled = false;
+    byId("clear-cancel").disabled = false;
+  }
+});
+byId("clear-records-dialog").addEventListener("cancel", (event) => {
+  if (byId("clear-confirm").disabled) event.preventDefault();
+});
 byId("policy-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const policy = {min_length: byId("min-length").valueAsNumber, max_length: byId("max-length").valueAsNumber};
@@ -621,14 +749,47 @@ byId("stop").addEventListener("click", (event) => {
   const id = selectedId();
   act(event.currentTarget, () => api(recordPath(id) + "/stop", "POST"), showRecord);
 });
-byId("chat-form").addEventListener("submit", (event) => {
+byId("chat-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (!current || current.chat_status || byId("send").disabled) return;
+  if (!current || byId("send").disabled) return;
+  if (current.chat_status) {
+    act(byId("send"), () => api(recordPath(current.id) + "/chat/stop", "POST"), showRecord);
+    return;
+  }
   const prompt = byId("prompt").value.trim();
   if (!prompt) return;
-  act(byId("send"), () => api(recordPath(current.id) + "/chat", "POST", {prompt}), (record) => {
+  const version = generation;
+  updateChatControl("queued");
+  await act(byId("send"), () => api(recordPath(current.id) + "/chat", "POST", {prompt}), (record) => {
     byId("prompt").value = "";
     showRecord(record);
+  });
+  if (version === generation) updateChatControl(current.chat_status);
+});
+byId("theme-toggle").addEventListener("change", async (event) => {
+  const toggle = event.currentTarget;
+  const user = sessionUser;
+  const theme = toggle.checked ? "dark" : "light";
+  toggle.disabled = true;
+  try {
+    await api("api/profile/theme", "POST", {theme});
+    if (sessionUser === user) user.theme = theme;
+  } catch (error) {
+    notice(error.message);
+  } finally {
+    applyTheme(sessionUser?.theme || "light");
+    toggle.disabled = false;
+  }
+});
+byId("rename-cancel").addEventListener("click", () => byId("rename-dialog").close());
+byId("rename-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const dialog = byId("rename-dialog");
+  const name = byId("rename-title").value.trim();
+  if (!name) return;
+  act(byId("rename-submit"), () => api(recordPath(dialog.dataset.id) + "/rename", "POST", {name}), (record) => {
+    if (record.id === selectedId()) showRecord(record);
+    dialog.close();
   });
 });
 byId("delete-record").addEventListener("click", () => byId("delete-dialog").showModal());
@@ -644,6 +805,7 @@ async function initialize() {
   try {
     const {user, policy, version} = await api("api/session");
     if (version) {
+      byId("sidebar-version").textContent = "Версия " + version;
       byId("app-version").textContent = "Версия " + version;
       byId("app-version").hidden = false;
     }

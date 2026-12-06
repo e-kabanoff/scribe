@@ -43,6 +43,8 @@ def initialize(db):
         INSERT OR IGNORE INTO password_policy VALUES (1,8,128,0,0,0,0);
     """)
     db.execute("BEGIN IMMEDIATE")
+    if not any(c["name"] == "theme" for c in db.execute("PRAGMA table_info(users)")):
+        db.execute("ALTER TABLE users ADD COLUMN theme TEXT NOT NULL DEFAULT 'light'")
     admin = db.execute("SELECT id FROM users WHERE username='admin'").fetchone()
     if admin is None:
         db.execute("""INSERT INTO users (username,password_hash,created_at,is_admin,must_change)
@@ -133,7 +135,14 @@ def register(data):
 
 def public(row):
     return {"id": row["id"], "username": row["username"], "is_admin": bool(row["is_admin"]),
-            "must_change": bool(row["must_change"])}
+            "must_change": bool(row["must_change"]), "theme": row["theme"]}
+
+
+def set_theme(user_id, theme):
+    if theme not in ("light", "dark"):
+        raise Problem("Выберите светлую или тёмную тему.")
+    with storage.database() as db:
+        db.execute("UPDATE users SET theme=? WHERE id=?", (theme, user_id))
 
 
 def login(data):
@@ -247,7 +256,7 @@ def purge_deleted():
         with storage.database() as db:
             records = db.execute("""SELECT id FROM records WHERE user_id=?
                 AND status NOT IN ('uploading','downloading','running','stopping')
-                AND coalesce(chat_status,'')<>'running'""", (user["id"],)).fetchall()
+                AND coalesce(chat_status,'') NOT IN ('running','stopping')""", (user["id"],)).fetchall()
         for row in records:
             try:
                 storage.purge(row["id"])
