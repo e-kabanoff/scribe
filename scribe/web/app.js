@@ -12,7 +12,12 @@ const dateLabel = (value) => value ? dateFormat.format(new Date(value)) : "—";
 const recordsPath = "api/records";
 const recordPath = (id) => recordsPath + "/" + id;
 const selectedId = () => /^[a-f0-9]{32}$/.test(location.hash.slice(1)) ? location.hash.slice(1) : null;
+const passwordFlags = {upper: "заглавная буква", lower: "строчная буква", digit: "цифра", symbol: "специальный знак"};
 let settings;
+let sessionUser;
+let passwordPolicy;
+let registerMode = false;
+let userToDelete;
 let uploadInProgress = false;
 let current;
 let result;
@@ -31,6 +36,7 @@ function node(tag, className, value) {
 }
 
 async function api(url, method = "GET", data) {
+  const requester = sessionUser;
   const options = {method};
   if (method !== "GET") options.headers = {"X-Scribe-Request": "1"};
   if (data !== undefined) {
@@ -40,6 +46,10 @@ async function api(url, method = "GET", data) {
   const response = await fetch(url, options);
   if (response.ok) return response.json();
   const payload = await response.json().catch(() => null);
+  if (response.status === 401 && requester && sessionUser === requester && url !== "api/session") {
+    showSession(null);
+    notice("Войдите снова.");
+  }
   throw new Error(requestError(response.status, payload));
 }
 
@@ -53,6 +63,44 @@ function requestError(status, payload) {
 function notice(message = "") {
   byId("notice").textContent = message;
   byId("notice").hidden = !message;
+}
+
+function policyText() {
+  if (!passwordPolicy) return "";
+  const {min_length, max_length} = passwordPolicy;
+  const flags = Object.keys(passwordFlags).filter((key) => passwordPolicy[key]).map((key) => passwordFlags[key]);
+  return `Длина от ${min_length} до ${max_length} символов` + (flags.length ? ". В пароле нужны " + flags.join(", ") + "." : ".");
+}
+
+function authMode(register) {
+  registerMode = register;
+  for (const [id, active] of [["login-tab", !register], ["register-tab", register]]) {
+    const tab = byId(id);
+    tab.classList.toggle("selected", active);
+    tab.setAttribute("aria-pressed", String(active));
+  }
+  byId("auth-password").autocomplete = register ? "new-password" : "current-password";
+  byId("auth-submit").textContent = register ? "Зарегистрироваться" : "Войти";
+  byId("registration-policy").hidden = !register;
+  byId("registration-policy").textContent = policyText();
+}
+
+function showSession(user, policy) {
+  sessionUser = user;
+  if (policy) passwordPolicy = policy;
+  settings = undefined;
+  byId("auth-form").reset();
+  byId("password-form").reset();
+  byId("history").replaceChildren();
+  byId("users").replaceChildren();
+  authMode(false);
+  navigate();
+}
+
+function useSettings(data) {
+  settings = data;
+  byId("file").accept = data.extensions.map((ext) => "." + ext).join(",");
+  byId("formats").textContent = data.extensions.join(", ").toUpperCase() + " · до " + sizeLabel(data.max_bytes);
 }
 
 function setProgress(prefix, label, percent) {
@@ -100,6 +148,7 @@ function uploadFile(file) {
   }
   uploadState(true);
   setProgress("upload", "Загрузка файла", 0);
+  const requester = sessionUser;
   const xhr = new XMLHttpRequest();
   xhr.open("POST", recordsPath + "/upload");
   xhr.responseType = "json";
@@ -112,12 +161,16 @@ function uploadFile(file) {
   xhr.upload.addEventListener("load", () => setProgress("upload", "Сохранение файла", 99));
   xhr.addEventListener("load", () => {
     uploadState(false);
+    if (sessionUser !== requester) return;
     if (xhr.status === 201) location.hash = xhr.response.id;
-    else notice(requestError(xhr.status, xhr.response));
+    else {
+      if (xhr.status === 401) showSession(null);
+      notice(requestError(xhr.status, xhr.response));
+    }
   });
   xhr.addEventListener("error", () => {
     uploadState(false);
-    notice("Связь с сервером прервалась.");
+    if (sessionUser === requester) notice("Связь с сервером прервалась.");
   });
   xhr.send(file);
 }
@@ -143,7 +196,8 @@ function showHistory(records) {
     if (isCurrent) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
     button.firstChild.textContent = record.name;
-    button.lastChild.textContent = statuses[record.status];
+    button.lastChild.textContent = sessionUser?.is_admin
+      ? record.owner + " · " + statuses[record.status] : statuses[record.status];
     return button;
   });
   if (items.length !== history.children.length || items.some((item, index) => history.children[index] !== item)) {
@@ -155,7 +209,8 @@ function showRecord(record) {
   const {status} = record;
   current = record;
   byId("record-title").textContent = record.name;
-  byId("record-date").textContent = dateLabel(record.created_at);
+  byId("record-date").textContent = sessionUser?.is_admin
+    ? dateLabel(record.created_at) + " · " + record.owner : dateLabel(record.created_at);
   byId("status-name").textContent = statuses[status];
   const uploading = ["uploading", "waiting_url", "downloading"].includes(status);
   const busy = ["uploading", "downloading", "running"].includes(status) || record.chat_status === "running";
@@ -302,6 +357,11 @@ function showMessages(messages) {
 async function refresh(version) {
   const id = selectedId();
   try {
+    if (!settings) {
+      const data = await api("api/settings");
+      if (version !== generation) return;
+      useSettings(data);
+    }
     const records = await api(recordsPath);
     if (version !== generation) return;
     showHistory(records);
@@ -332,14 +392,89 @@ async function refresh(version) {
   }
 }
 
+function fillPolicyForm() {
+  byId("min-length").value = passwordPolicy.min_length;
+  byId("max-length").value = passwordPolicy.max_length;
+  for (const name of Object.keys(passwordFlags)) byId("policy-" + name).checked = passwordPolicy[name];
+  byId("policy-result").textContent = "";
+}
+
+function showUsers(users) {
+  const container = byId("users");
+  const existing = new Map([...container.children].map((row) => [row.dataset.id, row]));
+  const rows = users.map((user) => {
+    const key = String(user.id);
+    const signature = JSON.stringify(user);
+    let row = existing.get(key);
+    if (row?.dataset.signature === signature) return row;
+    row = node("div", "user-row");
+    row.dataset.id = key;
+    row.dataset.signature = signature;
+    const summary = node("div");
+    const state = user.is_admin ? "Администратор" : user.deleting ? "Удаляется" :
+      user.blocked ? "Заблокирован" : "Активен";
+    summary.append(node("strong", "", user.username), node("p", "muted", state + " · Записей " + user.records));
+    row.append(summary);
+    if (!user.is_admin && !user.deleting) {
+      const actions = node("div", "user-buttons");
+      const block = node("button", "secondary", user.blocked ? "Разблокировать" : "Заблокировать");
+      block.addEventListener("click", () => {
+        const action = user.blocked ? "unblock" : "block";
+        act(block, () => api(`api/admin/users/${user.id}/${action}`, "POST"), loadUsers);
+      });
+      const remove = node("button", "danger", "Удалить");
+      remove.addEventListener("click", () => {
+        userToDelete = user;
+        const dialog = byId("delete-user-dialog");
+        dialog.returnValue = "";
+        byId("delete-user-text").textContent =
+          `Учётная запись «${user.username}», её записи, стенограммы и переписка будут удалены.`;
+        dialog.showModal();
+      });
+      actions.append(block, remove);
+      row.append(actions);
+    }
+    return row;
+  });
+  if (rows.length !== container.children.length || rows.some((row, i) => row !== container.children[i])) {
+    container.replaceChildren(...rows);
+  }
+}
+
+async function loadUsers() {
+  const version = generation;
+  try {
+    const [users, records] = await Promise.all([api("api/admin/users"), api(recordsPath)]);
+    if (version === generation) {
+      showUsers(users);
+      showHistory(records);
+    }
+  } catch (error) {
+    if (version === generation) notice(error.message);
+  }
+}
+
+async function refreshAdmin(version) {
+  await loadUsers();
+  if (version === generation) pollTimer = setTimeout(() => refreshAdmin(version), 1800);
+}
+
 function navigate() {
   clearTimeout(pollTimer);
   generation += 1;
   const id = selectedId();
   notice();
+  if (mediaElement) {
+    mediaElement.removeAttribute("src");
+    mediaElement.load();
+  }
   current = result = mediaElement = activeLine = null;
   activeChatRevision = -1;
   byId("player").replaceChildren();
+  byId("transcript").replaceChildren();
+  byId("topics").replaceChildren();
+  byId("speaker-filter").replaceChildren(new Option("Все участники", ""));
+  lineElements.clear();
   byId("messages").replaceChildren();
   byId("prompt").value = "";
   byId("record-title").textContent = "Открытие записи…";
@@ -349,9 +484,27 @@ function navigate() {
   byId("record-progress").hidden = byId("run-times").hidden = byId("start").hidden = true;
   byId("delete-record").disabled = true;
   byId("result-view").hidden = true;
-  byId("upload-view").hidden = Boolean(id);
-  byId("record-view").hidden = !id;
-  refresh(generation);
+  const ready = Boolean(sessionUser && !sessionUser.must_change);
+  const adminPage = ready && sessionUser.is_admin && location.hash === "#admin";
+  const passwordPage = Boolean(sessionUser && (sessionUser.must_change || location.hash === "#password"));
+  const library = ready && !adminPage && !passwordPage;
+  byId("auth-view").hidden = Boolean(sessionUser);
+  byId("password-view").hidden = !passwordPage;
+  byId("password-intro").hidden = !sessionUser?.must_change;
+  byId("password-logout").hidden = !sessionUser?.must_change;
+  byId("admin-view").hidden = !adminPage;
+  byId("sidebar").hidden = !ready;
+  byId("open-admin").hidden = !sessionUser?.is_admin;
+  byId("account-name").textContent = sessionUser?.username || "";
+  document.body.classList.toggle("account-layout", !ready);
+  byId("upload-view").hidden = !library || Boolean(id);
+  byId("record-view").hidden = !library || !id;
+  if (passwordPage) byId("change-policy").textContent = policyText();
+  if (adminPage) {
+    fillPolicyForm();
+    refreshAdmin(generation);
+  }
+  if (library) refresh(generation);
 }
 
 async function act(button, action, callback) {
@@ -364,13 +517,67 @@ async function act(button, action, callback) {
   } catch (error) {
     if (version === generation) notice(error.message);
   } finally {
-    if (version === generation) button.disabled = false;
+    button.disabled = false;
   }
 }
 
 byId("file-tab").addEventListener("click", () => selectMode(false));
 byId("url-tab").addEventListener("click", () => selectMode(true));
 byId("choose").addEventListener("click", () => byId("file").click());
+byId("login-tab").addEventListener("click", () => { notice(); authMode(false); });
+byId("register-tab").addEventListener("click", () => { notice(); authMode(true); });
+byId("auth-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const endpoint = registerMode ? "api/register" : "api/session";
+  act(byId("auth-submit"), () => api(endpoint, "POST", {
+    username: byId("username").value.trim(),
+    password: byId("auth-password").value,
+  }), ({user, policy}) => showSession(user, policy));
+});
+byId("password-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const password = byId("next-password").value;
+  if (password !== byId("repeat-password").value) {
+    notice("Новые пароли не совпадают.");
+    return;
+  }
+  act(byId("password-submit"), () => api("api/password", "POST", {
+    current_password: byId("current-password").value,
+    password,
+  }), ({user, policy}) => {
+    if (location.hash === "#password") history.replaceState(null, "", location.pathname);
+    showSession(user, policy);
+  });
+});
+for (const id of ["logout", "password-logout"]) {
+  byId(id).addEventListener("click", () => act(byId(id), () => api("api/session", "DELETE"), () => {
+    history.replaceState(null, "", location.pathname);
+    showSession(null);
+  }));
+}
+byId("open-admin").addEventListener("click", () => { location.hash = "admin"; });
+byId("open-password").addEventListener("click", () => { location.hash = "password"; });
+byId("policy-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const policy = {min_length: byId("min-length").valueAsNumber, max_length: byId("max-length").valueAsNumber};
+  for (const name of Object.keys(passwordFlags)) policy[name] = byId("policy-" + name).checked;
+  act(byId("policy-submit"), () => api("api/admin/policy", "POST", policy), (updated) => {
+    passwordPolicy = updated;
+    byId("policy-result").textContent = "Требования сохранены.";
+  });
+});
+byId("delete-user-dialog").addEventListener("close", async (event) => {
+  const user = userToDelete;
+  userToDelete = null;
+  if (!user || event.currentTarget.returnValue !== "delete") return;
+  const version = generation;
+  try {
+    await api("api/admin/users/" + user.id, "DELETE");
+    if (version === generation) loadUsers();
+  } catch (error) {
+    if (version === generation) notice(error.message);
+  }
+});
 byId("file").addEventListener("change", (event) => {
   uploadFile(event.target.files[0]);
   event.target.value = "";
@@ -427,10 +634,8 @@ window.addEventListener("hashchange", navigate);
 
 async function initialize() {
   try {
-    settings = await api("api/settings");
-    byId("file").accept = settings.extensions.map((ext) => "." + ext).join(",");
-    byId("formats").textContent = settings.extensions.join(", ").toUpperCase() + " · до " + sizeLabel(settings.max_bytes);
-    navigate();
+    const {user, policy} = await api("api/session");
+    showSession(user, policy);
   } catch (error) {
     notice(error.message);
   }

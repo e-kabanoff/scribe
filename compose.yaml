@@ -13,6 +13,7 @@ services:
       MODEL_THREADS: ${MODEL_THREADS:-4}
       CHAT_ENABLED: ${CHAT_ENABLED:-false}
       CHAT_MODEL: ${CHAT_MODEL:-qwen2.5:7b}
+      SCRIBE_INITIAL_ADMIN_PASSWORD: "${SCRIBE_INITIAL_ADMIN_PASSWORD:-admin}"
     volumes:
       - records:/data
       - models:/models

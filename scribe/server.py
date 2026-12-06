@@ -4,12 +4,13 @@ import re
 import signal
 import socket
 import time
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import BoundedSemaphore, Thread
 from urllib.parse import unquote, urlsplit
 
-from . import config, media, storage, worker
+from . import accounts, config, media, storage, worker
 from .storage import Problem
 
 WEB = Path(__file__).with_name("web")
@@ -19,6 +20,8 @@ STATIC = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
 RECORD_ROUTE = re.compile(r"/api/records/([a-f0-9]{32})(?:/(start|media|result|chat))?")
+USER_ROUTE = re.compile(r"/api/admin/users/([1-9][0-9]{0,17})(?:/(block|unblock))?")
+SESSION_COOKIE = "scribe_session"
 LOG = logging.getLogger(__name__)
 UPLOADS = BoundedSemaphore(3)
 
@@ -52,13 +55,14 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.close_connection = True
 
-    def reply(self, body, content_type, status=200):
-        self.headers_for(status, content_type, len(body))
+    def reply(self, body, content_type, status=200, **headers):
+        self.headers_for(status, content_type, len(body), **headers)
         if self.command != "HEAD":
             self.wfile.write(body)
 
-    def json(self, data, status=200):
-        self.reply(json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8", status)
+    def json(self, data, status=200, **headers):
+        self.reply(json.dumps(data, ensure_ascii=False).encode("utf-8"),
+                   "application/json; charset=utf-8", status, **headers)
 
     def body_size(self, limit):
         lengths = self.headers.get_all("Content-Length", [])
@@ -70,19 +74,24 @@ class Handler(BaseHTTPRequestHandler):
             raise Problem("Превышен допустимый размер.", 413)
         return size
 
-    def json_body(self, field, limit):
+    def json_object(self):
         if self.headers.get_content_type() != "application/json":
             raise Problem("Ожидается текстовый запрос.", 415)
         try:
             body = json.loads(self.rfile.read(self.body_size(32768)))
         except (ValueError, UnicodeError):
             raise Problem("Повреждён текстовый запрос.") from None
-        value = body.get(field) if isinstance(body, dict) else None
+        if not isinstance(body, dict):
+            raise Problem("Ожидается объект JSON.")
+        return body
+
+    def json_body(self, field, limit):
+        value = self.json_object().get(field)
         if not isinstance(value, str) or not value.strip() or len(value) > limit:
             raise Problem("Проверьте длину и содержание запроса.")
         return value.strip()
 
-    def upload(self):
+    def upload(self, actor):
         name, ext = media.local_name(unquote(self.headers.get("X-File-Name", "")))
         total = self.body_size(config.MAX_BYTES)
         if not total:
@@ -90,7 +99,7 @@ class Handler(BaseHTTPRequestHandler):
         if not UPLOADS.acquire(blocking=False):
             raise Problem("Идут другие загрузки. Повторите попытку чуть позже.", 429)
         try:
-            row = storage.create(name, ext, size=total)
+            row = storage.create(actor["id"], name, ext, size=total)
             try:
                 media.store_upload(row, self.rfile.read1, total, time.monotonic() + 7200)
             except Exception:
@@ -99,6 +108,49 @@ class Handler(BaseHTTPRequestHandler):
             self.json(storage.public(storage.get(row["id"])), 201)
         finally:
             UPLOADS.release()
+
+    def session_token(self):
+        cookies = SimpleCookie()
+        try:
+            cookies.load(self.headers.get("Cookie", ""))
+        except CookieError:
+            return ""
+        cookie = cookies.get(SESSION_COOKIE)
+        if cookie and re.fullmatch(r"[A-Za-z0-9_-]{43}", cookie.value):
+            return cookie.value
+        return ""
+
+    def session_cookie(self, token):
+        # Default cookie path is the API directory, including any public nginx prefix.
+        secure = "; Secure" if self.headers.get("X-Forwarded-Proto", "").lower() == "https" else ""
+        max_age = accounts.SESSION_SECONDS if token else 0
+        return f"{SESSION_COOKIE}={token}; Max-Age={max_age}; HttpOnly; SameSite=Strict{secure}"
+
+    def signed_in(self, result, status=200):
+        user, token = result
+        self.json({"user": user, "policy": accounts.policy()}, status, Set_Cookie=self.session_cookie(token))
+
+    def admin_route(self, path, actor, reading):
+        if not actor["is_admin"]:
+            raise Problem("Доступно только администратору.", 403)
+        if reading and path == "/api/admin/users":
+            self.json(accounts.users())
+            return
+        if self.command == "POST" and path == "/api/admin/policy":
+            self.json(accounts.change_policy(self.json_object()))
+            return
+        match = USER_ROUTE.fullmatch(path)
+        if match:
+            user_id, action = match.groups()
+            if self.command == "POST" and action:
+                accounts.manage(int(user_id), blocked=action == "block")
+                self.json({"ok": True})
+                return
+            if self.command == "DELETE" and action is None:
+                accounts.manage(int(user_id), deleting=True)
+                self.json({"deleting": True}, 202)
+                return
+        raise Problem("Страница не найдена.", 404)
 
     def serve_media(self, row):
         path = storage.directory(row) / row["media"]
@@ -159,35 +211,61 @@ class Handler(BaseHTTPRequestHandler):
         if reading and path == "/health":
             self.json({"status": "ok"})
             return
+        token = self.session_token()
+        if path == "/api/session":
+            if reading:
+                self.json({"user": accounts.session(token), "policy": accounts.policy()})
+                return
+            if self.command == "POST":
+                self.signed_in(accounts.login(self.json_object()))
+                return
+            if self.command == "DELETE":
+                accounts.logout(token)
+                self.json({"user": None}, Set_Cookie=self.session_cookie(""))
+                return
+        if self.command == "POST" and path == "/api/register":
+            self.signed_in(accounts.register(self.json_object()), 201)
+            return
+        actor = accounts.session(token)
+        if not actor:
+            raise Problem("Войдите, чтобы продолжить.", 401)
+        if self.command == "POST" and path == "/api/password":
+            self.signed_in(accounts.change_password(actor, self.json_object()))
+            return
+        if actor["must_change"]:
+            raise Problem("Для продолжения смените начальный пароль.", 403)
+        if path.startswith("/api/admin/"):
+            self.admin_route(path, actor, reading)
+            return
         if reading and path == "/api/settings":
             self.json({"extensions": sorted(config.EXTENSIONS), "max_bytes": config.MAX_BYTES,
                        "chat_enabled": config.CHAT_ENABLED})
             return
         if reading and path == "/api/records":
-            self.json(storage.history())
+            self.json(storage.history(actor))
             return
         if self.command == "POST" and path == "/api/records/upload":
-            self.upload()
+            self.upload(actor)
             return
         if self.command == "POST" and path == "/api/records/url":
             url = self.json_body("url", 4096)
             parts = media.url_parts(url)
             name = media.filename(unquote(parts.path)) or parts.hostname
-            self.json(storage.public(storage.create(name, "", url=url)), 202)
+            self.json(storage.public(storage.create(actor["id"], name, "", url=url)), 202)
             return
         match = RECORD_ROUTE.fullmatch(path)
         if match:
             record_id, action = match.groups()
-            self.record_route(record_id, action, reading)
+            self.record_route(record_id, action, reading, actor)
             return
         raise Problem("Страница не найдена.", 404)
 
-    def record_route(self, record_id, action, reading):
+    def record_route(self, record_id, action, reading, actor):
         if self.command == "DELETE" and action is None:
-            storage.purge(record_id)
+            storage.purge(record_id, actor)
             self.json({"deleted": True})
             return
-        row = storage.get(record_id)
+        row = storage.get(record_id, actor)
         if reading and action is None:
             self.json(storage.public(row))
         elif self.command == "POST" and action == "start":

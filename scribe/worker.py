@@ -3,7 +3,7 @@ import subprocess
 import sys
 from threading import Event, Thread
 
-from . import chat, config, media, storage
+from . import accounts, chat, config, media, storage
 from .storage import Problem
 
 LOG = logging.getLogger(__name__)
@@ -72,6 +72,15 @@ def watch(stop, take, handle):
             stop.wait(2)
 
 
+def clean_accounts(stop):
+    while not stop.is_set():
+        try:
+            accounts.purge_deleted()
+        except Exception:
+            LOG.exception("Account cleanup failed")
+        stop.wait(1)
+
+
 def start():
     stop = Event()
     jobs = [
@@ -85,4 +94,5 @@ def start():
         jobs.append(("chat", lambda: storage.claim("chat_status", "queued", chat_status="running"), respond))
     for name, take, handle in jobs:
         Thread(name=name, target=watch, args=(stop, take, handle), daemon=True).start()
+    Thread(name="account-cleanup", target=clean_accounts, args=(stop,), daemon=True).start()
     return stop

@@ -31,3 +31,6 @@ THREADS = positive_int("MODEL_THREADS", 4)
 CHAT_ENABLED = os.getenv("CHAT_ENABLED", "false").lower() in {"1", "true", "yes"}
 CHAT_MODEL = os.getenv("CHAT_MODEL", "qwen2.5:7b")
 OLLAMA = "http://ollama:11434"
+INITIAL_ADMIN_PASSWORD = os.getenv("SCRIBE_INITIAL_ADMIN_PASSWORD", "admin")
+if not 1 <= len(INITIAL_ADMIN_PASSWORD) <= 256:
+    raise ValueError("Invalid SCRIBE_INITIAL_ADMIN_PASSWORD length")

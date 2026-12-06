@@ -4,8 +4,11 @@ import sqlite3
 import uuid
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
+from threading import Lock
 
 from . import config
+
+PURGE_LOCK = Lock()
 
 
 class Problem(Exception):
@@ -28,6 +31,8 @@ def database():
 
 
 def initialize():
+    from . import accounts
+
     config.DATA.mkdir(parents=True, exist_ok=True)
     with database() as db:
         db.executescript("""
@@ -46,6 +51,7 @@ def initialize():
             );
             CREATE INDEX IF NOT EXISTS messages_record ON messages(record_id, id);
         """)
+        accounts.initialize(db)
         interrupted = db.execute(
             "SELECT * FROM records WHERE status IN ('uploading','downloading','running')"
         ).fetchall()
@@ -66,16 +72,19 @@ def initialize():
             source(row).unlink(missing_ok=True)
 
 
-def row_for(db, record_id):
-    row = db.execute("SELECT * FROM records WHERE id=?", (record_id,)).fetchone()
+def row_for(db, record_id, actor=None):
+    row = db.execute("""SELECT r.*, u.username AS owner FROM records r JOIN users u ON u.id=r.user_id
+        WHERE r.id=?""", (record_id,)).fetchone()
     if row is None:
+        raise Problem("Запись не найдена.", 404)
+    if actor is not None and (not actor["is_admin"] and actor["id"] != row["user_id"]):
         raise Problem("Запись не найдена.", 404)
     return row
 
 
-def get(record_id):
+def get(record_id, actor=None):
     with database() as db:
-        return row_for(db, record_id)
+        return row_for(db, record_id, actor)
 
 
 def directory(row):
@@ -86,13 +95,16 @@ def source(row):
     return directory(row) / ("source." + row["extension"])
 
 
-def create(name, extension, size=None, url=None):
+def create(user_id, name, extension, size=None, url=None):
     record_id = uuid.uuid4().hex
     folder = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H-%M-%S") + "_" + record_id
     with database() as db:
-        db.execute("""INSERT INTO records (id,name,folder,extension,created_at,status,total,source_url)
-            VALUES (?,?,?,?,?,?,?,?)""",
-            (record_id, name, folder, extension, now(), "waiting_url" if url else "uploading", size, url))
+        changed = db.execute("""INSERT INTO records (id,name,folder,extension,created_at,status,total,source_url,user_id)
+            SELECT ?,?,?,?,?,?,?,?,id FROM users WHERE id=? AND blocked=0 AND deleting=0 AND must_change=0""",
+            (record_id, name, folder, extension, now(), "waiting_url" if url else "uploading",
+             size, url, user_id)).rowcount
+        if not changed:
+            raise Problem("Войдите снова.", 401)
     return get(record_id)
 
 
@@ -103,12 +115,15 @@ def update(record_id, **values):
 
 
 def public(row):
-    return {key: row[key] for key in row.keys() if key not in {"folder", "extension", "source_url"}}
+    return {key: row[key] for key in row.keys() if key not in {"folder", "extension", "source_url", "user_id"}}
 
 
-def history():
+def history(actor):
     with database() as db:
-        return [public(row) for row in db.execute("SELECT * FROM records ORDER BY created_at DESC, folder DESC")]
+        return [public(row) for row in db.execute("""SELECT r.*, u.username AS owner
+            FROM records r JOIN users u ON u.id=r.user_id
+            WHERE u.deleting=0 AND (? OR r.user_id=?) ORDER BY r.created_at DESC, r.folder DESC""",
+            (actor["is_admin"], actor["id"]))]
 
 
 def enqueue(record_id):
@@ -125,7 +140,8 @@ def claim(status_column, waiting, **values):
     fields = ", ".join(f"{key}=?" for key in values)
     with database() as db:
         return db.execute(f"""UPDATE records SET {fields}
-            WHERE id=(SELECT id FROM records WHERE {status_column}=? ORDER BY created_at,id LIMIT 1)
+            WHERE id=(SELECT r.id FROM records r JOIN users u ON u.id=r.user_id
+                WHERE r.{status_column}=? AND u.deleting=0 ORDER BY r.created_at,r.id LIMIT 1)
             RETURNING *""", (*values.values(), waiting)).fetchone()
 
 
@@ -171,10 +187,15 @@ def finish_chat(record_id, answer=None, error=None):
                    (error, record_id))
 
 
-def purge(record_id):
+def purge(record_id, actor=None):
+    with PURGE_LOCK:
+        delete_record(record_id, actor)
+
+
+def delete_record(record_id, actor):
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
-        row = row_for(db, record_id)
+        row = row_for(db, record_id, actor)
         if row["chat_status"] == "running" or row["status"] in {"uploading", "downloading", "running"}:
             raise Problem("Дождитесь завершения текущей операции.", 409)
         db.execute("UPDATE records SET status='deleting', chat_status=NULL WHERE id=?", (record_id,))

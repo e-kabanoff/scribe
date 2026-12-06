@@ -8,18 +8,84 @@
   <link rel="stylesheet" href="style.css">
   <script src="app.js" defer></script>
 </head>
-<body>
-  <aside class="sidebar">
+<body class="account-layout">
+  <aside class="sidebar" id="sidebar" hidden>
     <a class="brand" href="#" id="home"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>Стенограф</a>
     <button class="primary new-record" id="new-record"><span aria-hidden="true">＋</span> Новая запись</button>
     <nav aria-label="История записей">
       <h2>История записей</h2>
       <div id="history"></div>
     </nav>
+    <div class="account-actions">
+      <p class="account-name" id="account-name"></p>
+      <button class="secondary" type="button" id="open-admin" hidden>Пользователи и пароли</button>
+      <button class="secondary" type="button" id="open-password">Изменить пароль</button>
+      <button class="secondary" type="button" id="logout">Выйти</button>
+    </div>
   </aside>
   <main>
     <div id="notice" class="notice" role="alert" hidden></div>
-    <section id="upload-view" class="screen upload-screen">
+    <section id="auth-view" class="screen account-screen" hidden>
+      <header class="page-head"><h1>Стенограф</h1></header>
+      <div class="card account-card">
+        <div class="tabs" aria-label="Доступ к приложению">
+          <button type="button" class="tab selected" id="login-tab" aria-pressed="true">Вход</button>
+          <button type="button" class="tab" id="register-tab" aria-pressed="false">Регистрация</button>
+        </div>
+        <form id="auth-form" class="account-form">
+          <label for="username">Имя пользователя</label>
+          <input id="username" autocomplete="username" maxlength="32" required>
+          <label for="auth-password">Пароль</label>
+          <input id="auth-password" type="password" autocomplete="current-password" maxlength="256" required>
+          <p id="registration-policy" class="muted" hidden></p>
+          <button class="primary" type="submit" id="auth-submit">Войти</button>
+        </form>
+      </div>
+    </section>
+    <section id="password-view" class="screen account-screen" hidden>
+      <header class="page-head">
+        <h1>Изменить пароль</h1>
+        <p id="password-intro" hidden>Задайте новый пароль, чтобы получить доступ к записям и настройкам.</p>
+      </header>
+      <div class="card account-card">
+        <form id="password-form" class="account-form">
+          <label for="current-password">Текущий пароль</label>
+          <input id="current-password" type="password" autocomplete="current-password" maxlength="256" required>
+          <label for="next-password">Новый пароль</label>
+          <input id="next-password" type="password" autocomplete="new-password" maxlength="256" required>
+          <label for="repeat-password">Повторите новый пароль</label>
+          <input id="repeat-password" type="password" autocomplete="new-password" maxlength="256" required>
+          <p id="change-policy" class="muted"></p>
+          <button class="primary" type="submit" id="password-submit">Сохранить пароль</button>
+          <button class="secondary" type="button" id="password-logout" hidden>Выйти</button>
+        </form>
+      </div>
+    </section>
+    <section id="admin-view" class="screen" hidden>
+      <header class="page-head"><h1>Пользователи и пароли</h1></header>
+      <div class="admin-grid">
+        <section class="card account-card">
+          <h2>Пользователи</h2>
+          <div id="users"></div>
+        </section>
+        <section class="card account-card">
+          <h2>Требования к паролям</h2>
+          <form id="policy-form" class="account-form">
+            <label for="min-length">Минимальная длина</label>
+            <input id="min-length" type="number" min="1" max="256" required>
+            <label for="max-length">Максимальная длина</label>
+            <input id="max-length" type="number" min="1" max="256" required>
+            <label class="checkbox"><input id="policy-upper" type="checkbox"> Заглавная буква</label>
+            <label class="checkbox"><input id="policy-lower" type="checkbox"> Строчная буква</label>
+            <label class="checkbox"><input id="policy-digit" type="checkbox"> Цифра</label>
+            <label class="checkbox"><input id="policy-symbol" type="checkbox"> Специальный знак</label>
+            <button type="submit" class="primary" id="policy-submit">Сохранить требования</button>
+            <p class="muted" id="policy-result" role="status"></p>
+          </form>
+        </section>
+      </div>
+    </section>
+    <section id="upload-view" class="screen upload-screen" hidden>
       <header class="page-head">
         <h1>Новая запись</h1>
         <p>Загрузите встречу, интервью или разговор, чтобы получить стенограмму с временными метками.</p>
@@ -112,6 +178,16 @@
       <div class="dialog-actions">
         <button value="cancel" class="secondary" autofocus>Отмена</button>
         <button value="delete" class="danger-solid">Удалить</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="delete-user-dialog">
+    <form method="dialog">
+      <h2>Удалить пользователя?</h2>
+      <p id="delete-user-text"></p>
+      <div class="dialog-actions">
+        <button value="cancel" class="secondary" autofocus>Отмена</button>
+        <button value="delete" class="danger-solid">Удалить пользователя</button>
       </div>
     </form>
   </dialog>

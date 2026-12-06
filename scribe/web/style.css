@@ -119,6 +119,22 @@ dialog::backdrop { background: #0c102866; }
 dialog p { color: var(--subtle); margin: 9px 0 18px; }
 .dialog-actions { display: flex; justify-content: end; gap: 9px; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.account-screen { max-width: 470px; }
+.account-card { padding: clamp(16px, 3vw, 23px); min-width: 0; }
+.account-form { display: grid; gap: 7px; }
+.account-form > label { font-size: .88rem; font-weight: 650; }
+.account-form input + label { margin-top: 5px; }
+.account-form button { margin-top: 8px; }
+.account-form .checkbox { display: flex; align-items: center; gap: 6px; font-weight: 500; }
+.account-form input[type=checkbox] { width: auto; accent-color: var(--accent); }
+.account-actions { margin-top: 24px; padding-top: 13px; border-top: 1px solid var(--line); display: grid; gap: 7px; }
+.account-actions button { text-align: left; }
+.account-name { font-weight: 700; padding-inline: 5px; overflow-wrap: anywhere; }
+.admin-grid { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(220px, 1fr); gap: 17px; align-items: start; }
+.admin-grid h2 { margin-bottom: 12px; }
+.user-row { display: flex; justify-content: space-between; gap: 9px; flex-wrap: wrap; border-top: 1px solid var(--line); padding: 10px 0; overflow-wrap: anywhere; }
+.user-buttons { display: flex; gap: 6px; flex-wrap: wrap; }
+.user-buttons button { padding: 5px 9px; min-height: 32px; font-size: .8rem; }
 @media (max-width: 1050px) {
   body { grid-template-columns: 210px minmax(0, 1fr); }
   main { padding-inline: 23px; }
@@ -127,6 +143,7 @@ dialog p { color: var(--subtle); margin: 9px 0 18px; }
   .player { margin: 0; }
   .topics { grid-row: 2; }
   .chat { margin: 0; }
+  .admin-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 640px) {
   body { grid-template-columns: minmax(0, 1fr); }
@@ -142,3 +159,4 @@ dialog p { color: var(--subtle); margin: 9px 0 18px; }
   .inline-form button { margin-left: auto; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; } }
+.account-layout { grid-template-columns: minmax(0, 1fr); }
