@@ -1,0 +1,187 @@
+import json
+import shutil
+import sqlite3
+import uuid
+from contextlib import closing, contextmanager
+from datetime import datetime, timezone
+
+from . import config
+
+
+class Problem(Exception):
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+@contextmanager
+def database():
+    with closing(sqlite3.connect(config.DATA / "scribe.sqlite3", timeout=15)) as db, db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys = ON")
+        db.execute("PRAGMA secure_delete = ON")
+        yield db
+
+
+def initialize():
+    config.DATA.mkdir(parents=True, exist_ok=True)
+    with database() as db:
+        db.executescript("""
+            CREATE TABLE IF NOT EXISTS records (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, folder TEXT NOT NULL,
+                extension TEXT NOT NULL, created_at TEXT NOT NULL, status TEXT NOT NULL,
+                started_at TEXT, finished_at TEXT, phase TEXT, percent INTEGER,
+                size INTEGER, total INTEGER, source_url TEXT, error TEXT,
+                media TEXT, duration REAL, chat_status TEXT, chat_error TEXT,
+                revision INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS messages (
+                id INTEGER PRIMARY KEY, record_id TEXT NOT NULL
+                    REFERENCES records(id) ON DELETE CASCADE,
+                role TEXT NOT NULL, text TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS messages_record ON messages(record_id, id);
+        """)
+        interrupted = db.execute(
+            "SELECT * FROM records WHERE status IN ('uploading','downloading','running')"
+        ).fetchall()
+        db.execute("""UPDATE records SET status='failed', finished_at=?, percent=NULL,
+            error='Служба перезапустилась во время распознавания.' WHERE status='running'""", (now(),))
+        db.execute("""UPDATE records SET status='upload_failed', source_url=NULL, percent=NULL,
+            error='Загрузка прервалась при перезапуске.' WHERE status IN ('uploading','downloading')""")
+        db.execute("""UPDATE records SET chat_status=NULL, revision=revision+1,
+            chat_error='Подготовка ответа прервалась при перезапуске.' WHERE chat_status='running'""")
+        deleting = db.execute("SELECT id FROM records WHERE status='deleting'").fetchall()
+    for row in deleting:
+        purge(row["id"])
+    for row in interrupted:
+        if row["status"] == "running":
+            remove_work(row)
+        else:
+            (directory(row) / "upload.part").unlink(missing_ok=True)
+            source(row).unlink(missing_ok=True)
+
+
+def row_for(db, record_id):
+    row = db.execute("SELECT * FROM records WHERE id=?", (record_id,)).fetchone()
+    if row is None:
+        raise Problem("Запись не найдена.", 404)
+    return row
+
+
+def get(record_id):
+    with database() as db:
+        return row_for(db, record_id)
+
+
+def directory(row):
+    return config.DATA / "records" / row["folder"]
+
+
+def source(row):
+    return directory(row) / ("source." + row["extension"])
+
+
+def create(name, extension, size=None, url=None):
+    record_id = uuid.uuid4().hex
+    folder = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H-%M-%S") + "_" + record_id
+    with database() as db:
+        db.execute("""INSERT INTO records (id,name,folder,extension,created_at,status,total,source_url)
+            VALUES (?,?,?,?,?,?,?,?)""",
+            (record_id, name, folder, extension, now(), "waiting_url" if url else "uploading", size, url))
+    return get(record_id)
+
+
+def update(record_id, **values):
+    fields = ", ".join(f"{key}=?" for key in values)
+    with database() as db:
+        db.execute(f"UPDATE records SET {fields} WHERE id=?", (*values.values(), record_id))
+
+
+def public(row):
+    return {key: row[key] for key in row.keys() if key not in {"folder", "extension", "source_url"}}
+
+
+def history():
+    with database() as db:
+        return [public(row) for row in db.execute("SELECT * FROM records ORDER BY created_at DESC, folder DESC")]
+
+
+def enqueue(record_id):
+    with database() as db:
+        changed = db.execute("""UPDATE records SET status='queued', started_at=NULL, finished_at=NULL,
+            error=NULL, phase='В очереди', percent=NULL WHERE id=? AND status IN ('ready','failed')""",
+            (record_id,)).rowcount
+        if not changed:
+            row_for(db, record_id)
+            raise Problem("Эту запись сейчас нельзя поставить в очередь.", 409)
+
+
+def claim(status_column, waiting, **values):
+    fields = ", ".join(f"{key}=?" for key in values)
+    with database() as db:
+        return db.execute(f"""UPDATE records SET {fields}
+            WHERE id=(SELECT id FROM records WHERE {status_column}=? ORDER BY created_at,id LIMIT 1)
+            RETURNING *""", (*values.values(), waiting)).fetchone()
+
+
+def write_result(row, result):
+    folder = directory(row)
+    work = folder / "result.part"
+    work.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    work.replace(folder / "result.json")
+
+
+def remove_work(row):
+    for name in ("work.wav", "play.mp4", "play.m4a", "result.part", "result.json"):
+        (directory(row) / name).unlink(missing_ok=True)
+
+
+def finish(row, media, duration):
+    update(row["id"], status="done", phase="Готово", percent=100,
+           finished_at=now(), media=media, duration=duration)
+
+
+def enqueue_chat(record_id, prompt):
+    with database() as db:
+        changed = db.execute("""UPDATE records SET chat_status='queued', chat_error=NULL, revision=revision+1
+            WHERE id=? AND status='done' AND chat_status IS NULL""", (record_id,)).rowcount
+        if not changed:
+            row_for(db, record_id)
+            raise Problem("Дождитесь готовности записи или предыдущего ответа.", 409)
+        db.execute("INSERT INTO messages (record_id,role,text) VALUES (?,'user',?)", (record_id, prompt))
+
+
+def messages(record_id):
+    with database() as db:
+        return [dict(row) for row in db.execute(
+            "SELECT role,text FROM messages WHERE record_id=? ORDER BY id", (record_id,)
+        )]
+
+
+def finish_chat(record_id, answer=None, error=None):
+    with database() as db:
+        if answer:
+            db.execute("INSERT INTO messages (record_id,role,text) VALUES (?,'assistant',?)", (record_id, answer))
+        db.execute("UPDATE records SET chat_status=NULL, chat_error=?, revision=revision+1 WHERE id=?",
+                   (error, record_id))
+
+
+def purge(record_id):
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = row_for(db, record_id)
+        if row["chat_status"] == "running" or row["status"] in {"uploading", "downloading", "running"}:
+            raise Problem("Дождитесь завершения текущей операции.", 409)
+        db.execute("UPDATE records SET status='deleting', chat_status=NULL WHERE id=?", (record_id,))
+    try:
+        shutil.rmtree(directory(row))
+    except FileNotFoundError:
+        if directory(row).exists():
+            raise
+    with database() as db:
+        db.execute("DELETE FROM records WHERE id=?", (record_id,))

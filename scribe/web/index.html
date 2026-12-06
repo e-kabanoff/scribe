@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f7fb">
+  <title>Стенограф</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="#" id="home"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>Стенограф</a>
+    <button class="primary new-record" id="new-record"><span aria-hidden="true">＋</span> Новая запись</button>
+    <nav aria-label="История записей">
+      <h2>История записей</h2>
+      <div id="history"></div>
+    </nav>
+  </aside>
+  <main>
+    <div id="notice" class="notice" role="alert" hidden></div>
+    <section id="upload-view" class="screen upload-screen">
+      <header class="page-head">
+        <h1>Новая запись</h1>
+        <p>Загрузите встречу, интервью или разговор, чтобы получить стенограмму с временными метками.</p>
+      </header>
+      <div class="card upload-card">
+        <div class="tabs" aria-label="Источник записи">
+          <button type="button" class="tab selected" id="file-tab" aria-pressed="true">С компьютера</button>
+          <button type="button" class="tab" id="url-tab" aria-pressed="false">По ссылке</button>
+        </div>
+        <div id="file-panel">
+          <input type="file" id="file" hidden>
+          <div class="drop" id="drop">
+            <div class="drop-icon" aria-hidden="true">↑</div>
+            <h2>Перетащите файл сюда</h2>
+            <p>Подойдёт аудио- или видеозапись</p>
+            <button type="button" class="primary" id="choose">Выбрать файл</button>
+          </div>
+        </div>
+        <form id="url-panel" hidden>
+          <label for="url">Прямая ссылка на файл</label>
+          <div class="inline-form">
+            <input id="url" type="url" required placeholder="https://example.com/meeting.mp4" maxlength="4096">
+            <button class="primary" type="submit">Загрузить</button>
+          </div>
+        </form>
+        <p class="formats" id="formats"></p>
+        <div class="progress-box" id="upload-progress" hidden>
+          <div class="progress-caption"><span id="upload-label"></span><strong id="upload-percent"></strong></div>
+          <progress id="upload-meter" max="100" aria-label="Загрузка файла"></progress>
+        </div>
+      </div>
+    </section>
+    <section id="record-view" class="screen record-screen" hidden>
+      <header class="page-head record-head">
+        <div><h1 id="record-title"></h1><p id="record-date"></p></div>
+        <button type="button" class="danger" id="delete-record">Удалить запись</button>
+      </header>
+      <div class="card status-card">
+        <div class="status-top">
+          <div>
+            <p class="status-name" id="status-name" aria-live="polite"></p>
+            <p class="status-detail" id="status-detail"></p>
+          </div>
+          <button class="primary" type="button" id="start" hidden>Запустить транскрибацию</button>
+        </div>
+        <div id="record-progress" class="progress-box" hidden>
+          <div class="progress-caption"><span id="record-phase"></span><strong id="record-percent"></strong></div>
+          <progress id="record-meter" max="100" aria-label="Обработка записи"></progress>
+        </div>
+        <dl class="time-grid" id="run-times" hidden>
+          <div><dt>Начало</dt><dd id="started"></dd></div>
+          <div><dt>Завершение</dt><dd id="finished"></dd></div>
+        </dl>
+      </div>
+      <div id="result-view" hidden>
+        <div class="result-grid">
+          <div>
+            <section id="player" class="card player" aria-label="Проигрыватель записи"></section>
+            <section class="card transcript">
+              <div class="section-head"><h2>Стенограмма</h2><label><span class="sr-only">Участник</span>
+                <select id="speaker-filter"><option value="">Все участники</option></select>
+              </label></div>
+              <div id="transcript"></div>
+            </section>
+          </div>
+          <div class="result-aside">
+            <section class="card topics">
+              <h2>Темы разговора</h2>
+              <div id="topics"></div>
+            </section>
+            <section class="card chat" id="chat" hidden>
+              <h2>Вопросы по записи</h2>
+              <div id="messages" aria-live="polite"></div>
+              <p id="chat-info" class="muted" aria-live="polite"></p>
+              <form id="chat-form">
+                <label for="prompt" class="sr-only">Ваш вопрос</label>
+                <textarea id="prompt" rows="3" maxlength="600" required placeholder="Составь паспорт проекта по итогам встречи"></textarea>
+                <button class="primary" id="send" type="submit">Отправить</button>
+              </form>
+            </section>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <dialog id="delete-dialog">
+    <form method="dialog">
+      <h2>Удалить запись?</h2>
+      <p>Исходный файл, стенограмма и переписка будут удалены с сервера.</p>
+      <div class="dialog-actions">
+        <button value="cancel" class="secondary" autofocus>Отмена</button>
+        <button value="delete" class="danger-solid">Удалить</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

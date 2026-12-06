@@ -1,0 +1,41 @@
+services:
+  scribe:
+    build: .
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${SCRIBE_BIND:-127.0.0.1}:${SCRIBE_PORT-8080}:8080"
+    environment:
+      SCRIBE_HOSTS: "${SCRIBE_HOSTS:-localhost,127.0.0.1,[::1]}"
+      ALLOWED_EXTENSIONS: ${ALLOWED_EXTENSIONS:-mp4,m4v,mov,mkv,webm,avi,mp3,m4a,wav,flac,ogg,oga,opus,aac}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-2048}
+      MAX_DURATION_MIN: ${MAX_DURATION_MIN:-180}
+      MODEL_THREADS: ${MODEL_THREADS:-4}
+      CHAT_ENABLED: ${CHAT_ENABLED:-false}
+      CHAT_MODEL: ${CHAT_MODEL:-qwen2.5:7b}
+    volumes:
+      - records:/data
+      - models:/models
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  ollama:
+    image: ollama/ollama:0.13.5
+    profiles: [chat]
+    restart: unless-stopped
+    environment:
+      OLLAMA_NO_CLOUD: "1"
+    volumes:
+      - language-models:/root/.ollama
+
+volumes:
+  records:
+  models:
+  language-models:
